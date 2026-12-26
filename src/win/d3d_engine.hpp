@@ -1,8 +1,8 @@
 // Direct3D 11 렌더러 (Windows)
 #pragma once
-#define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <objbase.h>
 #include <d3d11.h>
 #include <wrl/client.h>
 #undef small
