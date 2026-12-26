@@ -66,8 +66,8 @@ The interface is in English. Korean is available under View › Language.
 
 ## Limits
 
-- The Windows version (Direct3D 11) has the same real-time renderer, effects, menus and photos, but scene render (path tracing) is macOS only for now. There is no Linux build.
-- The Windows version has been built and rendered on a Windows build server with a software graphics adapter and a small test world. It has not yet been run on a real graphics card or timed, so the speed figures above are for macOS.
+- The Windows version (Direct3D 11) has the same features, including scene render. There is no Linux build.
+- The Windows version has been built and rendered on a Windows build server with a software graphics adapter and a small test world. It has not yet been run on a real graphics card or timed, so the speed figures above are for macOS. Scene renders of the test world match the macOS output apart from sampling noise.
 - A scene render path-traces a grid of about 1,000 blocks around the camera (coarser cells when the camera is high up). Terrain and clouds beyond that come from the real-time view. There is no denoiser, so night scenes need more samples.
 - Entities such as item frames and armor stands, and sign text, are not drawn. Chests, banners and heads are simplified. Modded blocks are drawn as stone.
 - Worlds older than 1.16 have not been tested.
