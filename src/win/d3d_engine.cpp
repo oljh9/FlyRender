@@ -139,5 +139,5 @@ bool savePNG(const std::string& path, int w, int h, const u8* rgba) {
     if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f)))) { ComPtr<IWICStream> st; ComPtr<IWICBitmapEncoder> enc; ComPtr<IWICBitmapFrameEncode> fr; std::wstring wp(path.size() + 1, 0); wp.resize(MultiByteToWideChar(CP_UTF8, 0, path.c_str(), (int)path.size(), wp.data(), (int)wp.size()));
         std::vector<u8> bgra((size_t)w * h * 4); for (size_t i = 0; i < bgra.size(); i += 4) { bgra[i] = rgba[i + 2]; bgra[i + 1] = rgba[i + 1]; bgra[i + 2] = rgba[i]; bgra[i + 3] = 255; } WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
         ok = SUCCEEDED(f->CreateStream(&st)) && SUCCEEDED(st->InitializeFromFilename(wp.c_str(), GENERIC_WRITE)) && SUCCEEDED(f->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) && SUCCEEDED(enc->Initialize(st.Get(), WICBitmapEncoderNoCache)) && SUCCEEDED(enc->CreateNewFrame(&fr, nullptr)) && SUCCEEDED(fr->Initialize(nullptr)) && SUCCEEDED(fr->SetSize(w, h)) && SUCCEEDED(fr->SetPixelFormat(&fmt)) && SUCCEEDED(fr->WritePixels(h, w * 4, (UINT)bgra.size(), bgra.data())) && SUCCEEDED(fr->Commit()) && SUCCEEDED(enc->Commit()); }
-    if (SUCCEEDED(co)) CoUninitialize(); return ok;
+    f.Reset(); if (SUCCEEDED(co)) CoUninitialize(); return ok;  // 인코더를 먼저 놓아 준 뒤에 COM을 닫는다
 }

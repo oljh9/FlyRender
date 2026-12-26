@@ -25,8 +25,6 @@ jobs:
         run: python tools/gen_test_world.py testdata
       - name: Render (software adapter)
         shell: pwsh
-        env:
-          FR_TRACE: 1
         run: |
           function Run($a) { $p = Start-Process -FilePath ./FlyRender.exe -ArgumentList $a -Wait -PassThru -NoNewWindow -RedirectStandardError err.txt -RedirectStandardOutput out.txt; Get-Content err.txt, out.txt | Select-Object -Last 40; if ($p.ExitCode -ne 0) { throw "FlyRender exited with $($p.ExitCode)" } }
           Run "testdata/world --jar testdata/test.jar --warp --no-cache --no-clouds --no-mist --pos 20,95,20,-45,25 --time 16 --size 1280x720 --shot shot_plain.png"
