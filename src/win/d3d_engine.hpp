@@ -6,8 +6,6 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 #undef small
-#undef near
-#undef far
 #include "../core_engine.hpp"
 using Microsoft::WRL::ComPtr;
 
