@@ -13,7 +13,7 @@ jobs:
         run: |
           clang++ --version
           llvm-rc /fo app.res src/win/app.rc
-          clang++ -std=c++20 -O2 -D_USE_MATH_DEFINES -D_CRT_SECURE_NO_WARNINGS -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -DUNICODE -Wno-deprecated-declarations src/world.cpp src/lod.cpp src/mesh.cpp src/assets.cpp src/plat.cpp src/core_engine.cpp src/win/d3d_engine.cpp src/win/main_win.cpp app.res -o FlyRender.exe "-Wl,/subsystem:windows" "-Wl,/entry:mainCRTStartup" -ld3d11 -ldxgi -ld3dcompiler -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lwindowscodecs -luuid
+          clang++ -std=c++20 -O2 -D_USE_MATH_DEFINES -D_CRT_SECURE_NO_WARNINGS -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -DUNICODE -Wno-deprecated-declarations src/world.cpp src/lod.cpp src/mesh.cpp src/assets.cpp src/plat.cpp src/core_engine.cpp src/pt_core.cpp src/win/d3d_engine.cpp src/win/d3d_pt.cpp src/win/main_win.cpp app.res -o FlyRender.exe "-Wl,/subsystem:windows" "-Wl,/entry:mainCRTStartup" -ld3d11 -ldxgi -ld3dcompiler -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lwindowscodecs -luuid
       - name: Package
         shell: pwsh
         run: |
@@ -32,6 +32,8 @@ jobs:
           Run "testdata/world --jar testdata/test.jar --warp --time 10 --void sea --size 1280x720 --shot shot_overview.png"
           Run "testdata/world --jar testdata/test.jar --warp --pos 100,66,30,120,3 --time 6.2 --void sea --size 1280x720 --shot shot_sunrise.png"
           Run "testdata/world --jar testdata/test.jar --warp --pos 20,95,20,-45,25 --time 17.5 --void land --selftest shot_window.png"
+          Run "testdata/world --jar testdata/test.jar --warp --no-clouds --pos 20,95,20,-45,25 --time 16 --size 480x270 --spp 8 --pt shot_scene_day.png"
+          Run "testdata/world --jar testdata/test.jar --warp --no-clouds --pos 70,78,30,60,12 --time 22 --size 480x270 --spp 16 --pt shot_scene_night.png"
           Get-ChildItem shot_*
       - uses: actions/upload-artifact@v4
         if: always()
