@@ -1,64 +1,72 @@
 # FlyRender
 
-수만 블록짜리 마인크래프트 Java Edition 맵을 1초 안에 열고, 맵 전체를 한 화면에 보면서 120fps로 날아다니는 macOS용 월드 렌더러입니다. 마음에 드는 시점은 씬으로 저장해 경로 추적(패스 트레이싱)으로 고화질 렌더할 수 있습니다. C++20/Objective-C++와 Metal만 쓰며 외부 라이브러리는 없습니다.
+**The fast Minecraft world renderer for macOS.** Open a map tens of thousands of blocks wide in under a second, see all of it at once, fly through it at 120 fps, and path-trace a 4K still in about a minute.
 
-M4 Pro에서 잰 값입니다(46만 청크 맵, 1512×920 창).
+![Sunset over a city map](docs/images/sunset-old-town.jpg)
 
-| 항목 | 결과 |
+[한국어 README](README.ko.md) · [Sponsor](https://github.com/sponsors/oljh9)
+
+## Speed
+
+Measured on an M4 Pro MacBook Pro with a 464,000-chunk Java Edition world, in a 1512×920 window.
+
+| | |
 |---|---|
-| 첫 화면 (캐시 있음) | 0.4초 |
-| 처음 여는 맵 전체 준비 | 6~9초 |
-| 비행 (구름·물안개·그림자 켬) | 평균 111~120fps |
-| 씬 렌더 1920×1080, 64샘플 | 5초 |
-| 씬 렌더 3840×2160, 256샘플 | 약 1분 |
+| First frame, world already cached | **0.4 s** |
+| Whole map ready, first time the world is opened | 6–9 s |
+| Free flight with clouds, shadows and mist on | **111–120 fps** average |
+| Scene render, 1920×1080, 64 samples | **5 s** |
+| Scene render, 3840×2160, 256 samples | **about 1 minute** |
+| Path tracing throughput | 20–38 million samples per second |
 
-## 실행
+There is no render distance. Far terrain is drawn from a level-of-detail cache built once per region, and nearby terrain is meshed with the real block models as you approach.
+
+## What it does
+
+- **Reads worlds directly.** Point it at a save folder. Worlds are opened read-only and nothing is ever written to them.
+- **Free flight** with WASD and the mouse, from a whole-map overview down to street level.
+- **Render mode** keeps every block within 10,000 blocks in memory for uninterrupted flying.
+- **Time of day** with sunrise, sunset and night. At night, light-emitting blocks light their surroundings.
+- **Volumetric clouds, water mist, sun shadows and water reflections.**
+- **Infinite sea or plain** to fill the void around a map.
+- **Photos** of the current view at 3840 px or wider, one key press.
+- **Scene render.** Save camera positions as scenes and path-trace them at up to 8K, with per-scene time of day, sun and sky strength, light-block strength, exposure and depth of field.
+
+| | |
+|---|---|
+| ![Skyline at sunset](docs/images/sunset-skyline.jpg) | ![Airliner over the city](docs/images/airliner.jpg) |
+| ![Lake at night](docs/images/night-lake.jpg) | ![Above the clouds at sunrise](docs/images/above-clouds.jpg) |
+
+![Campus at night, lit by its own light blocks](docs/images/night-campus.jpg)
+
+## Install
+
+Requirements: an Apple Silicon Mac on macOS 14 or later, and a local Minecraft Java Edition installation. FlyRender reads block models and textures from your own installation at run time. No Minecraft assets are included.
+
+Download `FlyRender.zip` from [Releases](https://github.com/oljh9/FlyRender/releases), unzip it and move the app to Applications. The app is not notarized, so the first time you open it, right-click it and choose Open.
+
+To build from source you need the Xcode command line tools:
 
     make
-    open build/FlyRender.app                                    # 마지막으로 연 맵, 없으면 폴더 선택
-    build/FlyRender.app/Contents/MacOS/FlyRender "월드 폴더"     # 바로 열기
+    open build/FlyRender.app
 
-Xcode 명령줄 도구와, 블록 모델·텍스처를 읽을 로컬 마인크래프트 설치본이 필요합니다. 설치본 파일은 메모리로만 읽고 복사하지 않습니다. 월드 폴더는 읽기 전용으로 열고 아무것도 쓰지 않습니다.
+## Use
 
-## 쓰는 법
+Everything is in the sidebar and the menu bar. The keyboard is only needed for flying.
 
-기능은 모두 오른쪽 사이드바 버튼과 상단 메뉴에 있습니다. 키보드는 비행할 때만 필요합니다.
+- Choose a map from the sidebar list, or drop a world folder on the window.
+- Click the view to start flying and press Esc to release the mouse. WASD moves, Space and Shift go up and down, and holding Ctrl or Command flies 8 times faster.
+- Add a scene with "＋", set its resolution and samples, and press the render button. Photos and renders are saved to `~/Pictures/FlyRender`.
 
-- **맵**: 사이드바 목록에서 고르거나 "다른 폴더…", 또는 폴더를 창에 끌어다 놓으면 앱을 끄지 않고 바뀝니다.
-- **비행**: 화면을 클릭하면 조종 시작, Esc로 마우스 해제. WASD 이동, Space/E 상승, Shift/Q 하강. Ctrl이나 Command를 누르는 동안 8배 빨라집니다.
-- **모드**: 탐험 모드는 가까운 곳만 블록 단위로 불러오고, 렌더 모드는 반경 1만 블록을 모두 메모리에 올립니다.
-- **시간대**: 슬라이더나 일출·낮·일몰·밤 버튼. 밤에는 광원 블록이 주변을 비춥니다.
-- **효과**: 구름, 물안개(물가에서 피어오름), 셰이더, 먼 곳 안개.
-- **빈 땅 채우기**: 맵 바깥과 빈 청크를 바다나 평지로 수평선까지 채웁니다. 화면에만 그립니다.
-- **사진 찍기** (C): 지금 화면을 가로 3840픽셀 이상으로 `~/Pictures/FlyRender`에 저장합니다.
-- **씬 렌더**: "지금 시점을 씬으로 추가"로 저장한 뒤, 씬마다 해상도(8K까지)·샘플 수·시간대·해 세기·하늘빛·광원 블록 세기·노출·배경 흐림을 정하고 "렌더 시작". 결과는 같은 폴더에 저장됩니다.
+The interface is currently in Korean.
 
-비행 중 단축키: M 전체 보기, G 플레이어 위치, R 모드, N 낮/밤, T 시간 흐름, `,` `.` 시간, K 구름, B 빈 땅, L 셰이더, J 안개, `[` `]` 디테일, P 자동 디테일, H 화면 정보, Tab 사이드바.
+## Limits
 
-후원 안내는 `Info.plist`의 `FRDonateURL`에 https 주소를 넣으면 첫 실행 때 한 번 뜨고, 메뉴와 사이드바에 "후원하기"가 생깁니다. 비어 있으면 나타나지 않습니다.
+- macOS only (Metal). There is no Windows or Linux build.
+- A scene render path-traces a grid of about 1,000 blocks around the camera (coarser cells when the camera is high up). Terrain and clouds beyond that come from the real-time view. There is no denoiser, so night scenes need more samples.
+- Entities such as item frames and armor stands, and sign text, are not drawn. Chests, banners and heads are simplified. Modded blocks are drawn as stone.
+- Worlds older than 1.16 have not been tested.
 
-## 구조
+## License
 
-- `world.cpp`: `.mca`/NBT 읽기. 1.16 이후 형식과 26.3의 새 팔레트 형식을 처리
-- `assets.mm`: 설치본 jar에서 블록 상태, 모델, 텍스처, 바이옴 색 읽기
-- `mesh.cpp`: 가까운 64×64 타일의 블록 단위 메시, 하늘빛/블록빛, 모서리 그늘
-- `lod.cpp`: 지역마다 2~64블록 단위 LOD와 광원 빛, 빈 땅·수면 지도
-- `engine.mm`, `shaders.inc`: 병렬 스트리밍, 컬링, 그림자, 하늘·구름·물안개, 그리기
-- `pt.mm`: 씬 렌더. 카메라 주변 1024칸 격자를 GPU에서 경로 추적(해·하늘·광원 블록 조명, 물 반사·굴절, 유리, 배경 흐림)
-- `ui.mm`, `main.mm`: 사이드바, 메뉴, 입력, 측정 모드
-
-LOD 캐시는 `~/Library/Caches/FlyRender`에 저장되며 지워도 다시 만들어집니다.
-
-## 측정과 점검
-
-    FlyRender "월드" --bench [--render-mode]
-    FlyRender "월드" --shot out.png --size 1920x1080 --pos x,y,z,yaw,pitch [--time 18] [--void sea]
-    FlyRender "월드" --pt out.png --size 3840x2160 --spp 256 --pos x,y,z,yaw,pitch [--time 22]
-
-## 한계
-
-- macOS 전용입니다(Metal). Windows에서는 돌아가지 않습니다.
-- 씬 렌더는 카메라 주변 격자(낮게 날 때 약 1,000블록, 높이 올라갈수록 칸이 2~8블록으로 커짐) 안만 경로 추적하고, 그 밖의 먼 풍경과 구름은 실시간 화면을 배경으로 씁니다. 경계에서 물 색이 조금 달라 보일 수 있고, 노이즈 제거는 없어 밤 장면은 샘플을 높여야 깨끗합니다.
-- 물안개는 맵에서 가장 흔한 수면 높이에만 생깁니다.
-- 엔티티(액자, 갑옷 거치대 등)와 표지판 글자는 그리지 않습니다. 상자·배너·머리는 단순한 모양이고, 모드 블록은 돌로 표시합니다.
-- 1.15 이전 월드는 확인하지 않았습니다.
+MIT. FlyRender is not affiliated with Mojang or Microsoft. Minecraft is a trademark of Mojang AB.
