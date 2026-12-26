@@ -11,7 +11,7 @@ using Microsoft::WRL::ComPtr;
 
 class EngineD3D : public EngineCore {
 public:
-    ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx; std::string adapterName;
+    bool trace = false; ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx; std::string adapterName;
     bool init(bool warp, const std::string& jar, std::string& err);
     // target: 다중 샘플이 아닌 RGBA8 텍스처. wait이면 기다리는 메시를 모두 올린다(스크린샷용)
     void render(ID3D11Texture2D* target, const Camera& cam, double time, bool wait = false);

@@ -22,7 +22,7 @@ static Camera playerCam(const WorldInfo& w) { Camera c; const double* p = w.hasP
 static int headless() {
     EngineD3D e; e.noCache = O.noCache; e.autoQ = false; if (O.quality > 0) e.pxPerVoxel = O.quality; WorldInfo wi; std::string err; int w = O.w, h = O.h;
     if (!openWorld(O.world, O.dim, wi, err)) { logf("error: %s", err.c_str()); return 1; } if (!e.init(O.warp, O.jar, err)) { logf("error: %s", err.c_str()); return 1; }
-    logf("adapter: %s | world: %zu regions, %lld chunks", e.adapterName.c_str(), wi.regions.size(), (long long)wi.chunks); e.fx = !O.noFx; e.hour = O.hour; e.voidMode = O.voidMode; e.clouds = !O.noClouds; e.mist = !O.noMist; e.load(std::move(wi));
+    logf("adapter: %s | world: %zu regions, %lld chunks", e.adapterName.c_str(), wi.regions.size(), (long long)wi.chunks); if (getenv("FR_TRACE")) e.trace = true; e.fx = !O.noFx; e.hour = O.hour; e.voidMode = O.voidMode; e.clouds = !O.noClouds; e.mist = !O.noMist; e.load(std::move(wi));
     D3D11_TEXTURE2D_DESC t{}; t.Width = w; t.Height = h; t.MipLevels = 1; t.ArraySize = 1; t.Format = DXGI_FORMAT_R8G8B8A8_UNORM; t.SampleDesc.Count = 1; t.BindFlags = D3D11_BIND_RENDER_TARGET; ComPtr<ID3D11Texture2D> target; if (FAILED(e.dev->CreateTexture2D(&t, nullptr, &target))) { logf("error: target texture"); return 1; }
     Camera c = O.pos ? O.cam : e.overview((float)w / h); int quiet = 0; double t0 = nowSec();
     for (;;) { e.render(target.Get(), c, 0, true); if (e.idle()) { if (++quiet > 3) break; } else quiet = 0; Sleep(4); if (nowSec() - t0 > 600) { logf("error: timed out while loading"); return 1; } }
@@ -177,7 +177,8 @@ static int gui() {
     }
 }
 int main(int argc, char** argv) {
-    if (AttachConsole(ATTACH_PARENT_PROCESS)) { freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr); }
+    if (GetFileType(GetStdHandle(STD_ERROR_HANDLE)) == FILE_TYPE_UNKNOWN && AttachConsole(ATTACH_PARENT_PROCESS)) { freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr); }
+    SetUnhandledExceptionFilter([](EXCEPTION_POINTERS* x) -> LONG { logf("crash: exception 0x%08x at %p (module base %p)", (unsigned)x->ExceptionRecord->ExceptionCode, x->ExceptionRecord->ExceptionAddress, (void*)GetModuleHandleW(nullptr)); return EXCEPTION_EXECUTE_HANDLER; });
     int n = 0; LPWSTR* wa = CommandLineToArgvW(GetCommandLineW(), &n); std::vector<std::string> a; for (int i = 0; i < n; i++) a.push_back(U8(wa[i])); (void)argc; (void)argv;
     for (int i = 1; i < n; i++) { const std::string& s = a[i]; auto v = [&] { return i + 1 < n ? a[++i] : std::string(); };
         if (s == "--jar") O.jar = v(); else if (s == "--shot") O.shot = v(); else if (s == "--selftest") O.selftest = v(); else if (s == "--warp") O.warp = true; else if (s == "--no-cache") O.noCache = true; else if (s == "--no-shader") O.noFx = true; else if (s == "--void") O.voidMode = v() == "sea" ? 1 : 2; else if (s == "--no-clouds") O.noClouds = true; else if (s == "--no-mist") O.noMist = true; else if (s == "--time") O.hour = (float)atof(v().c_str()); else if (s == "--dim") O.dim = v(); else if (s == "--quality") O.quality = (float)atof(v().c_str());
