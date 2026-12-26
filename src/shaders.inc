@@ -2,7 +2,7 @@ R"MSL(
 #include <metal_stdlib>
 using namespace metal;
 constant bool FX [[function_constant(0)]];
-struct Uni { float4x4 vp; float4x4 inv; packed_float3 cam; float time; float haze; float l0dist; float2 size; float4x4 sh[4]; float4 shInfo[4]; packed_float3 sun; float shOn; packed_float3 frac; float day; float4 sunCol, ambCol, zen, hor, sunT, moon, cloud; };  // sunCol.w 블록빛 세기, ambCol.w 밤, zen.w 별, hor.w 노을, sunT.w/moon.w 해/달 밝기, cloud 바닥 높이, 꼭대기, 양, 바람
+struct Uni { float4x4 vp; float4x4 inv; packed_float3 cam; float time; float haze; float l0dist; float2 size; float4x4 sh[4]; float4 shInfo[4]; packed_float3 sun; float shOn; packed_float3 frac; float day; float4 sunCol, ambCol, zen, hor, sunT, moon, cloud, vd, vt; };  // sunCol.w 블록빛 세기, ambCol.w 밤, zen.w 별, hor.w 노을, sunT.w/moon.w 해/달 밝기, cloud 바닥 높이, 꼭대기, 양, 바람
 struct Rec { packed_float3 org; float scale; packed_int3 world; uint pad; device const uint2* q; device const ushort* l; };
 struct Mat { ushort tex, overlay; uint tint, otint, flags; };
 struct MQ { packed_short3 p[4]; packed_ushort2 uv[4]; ushort tex, flags; uint pad; };
@@ -20,14 +20,14 @@ static float stars(float3 d) { float3 q = d * 190; float3 c = floor(q); float h 
 static float3 skyColor(float3 d, constant Uni& u, bool disc) {
     float3 c = mix(u.hor.rgb, u.zen.rgb, smoothstep(-0.05, 0.6, d.y)); float m = dot(d, u.sunT.xyz), mp = max(0.0, m);
     float low = exp(-max(0.0, d.y) * 5.0); c = mix(c, float3(1.0, 0.50, 0.22), u.hor.w * low * (0.18 + 0.72 * pow(m * 0.5 + 0.5, 4.0)));
-    c += mix(float3(1.0, 0.90, 0.72), float3(1.0, 0.55, 0.25), u.hor.w) * u.sunT.w * (0.10 * pow(mp, 6.0) + 0.22 * pow(mp, 60.0) + (disc ? 2.0 * smoothstep(0.9993, 0.9997, m) : 0.0));
+    c += mix(float3(1.0, 0.90, 0.72), float3(1.0, 0.55, 0.25), u.hor.w) * u.sunT.w * (0.10 * pow(mp, 6.0) + 0.22 * pow(mp, 60.0) + (disc ? 1.2 * smoothstep(0.9993, 0.9997, m) : 0.0));
     float k = max(0.0, dot(d, u.moon.xyz)); c += float3(0.55, 0.66, 0.9) * u.moon.w * (0.05 * pow(k, 12.0) + 0.18 * pow(k, 400.0));
     if (disc) { float md = smoothstep(0.99955, 0.99968, k); if (u.zen.w > 0 && d.y > 0) c += stars(d) * u.zen.w * smoothstep(0.0, 0.25, d.y) * (1 - md); c = mix(c, float3(0.93, 0.95, 1.0), md * u.moon.w); }
     return c; }
 static float3 hazeColor(float3 d, constant Uni& u) { if (!FX) return u.hor.rgb; float m = dot(d, u.sunT.xyz); float3 c = u.hor.rgb * float3(0.83, 0.90, 0.99); c = mix(c, float3(1.0, 0.52, 0.26), u.hor.w * (0.15 + 0.6 * pow(m * 0.5 + 0.5, 4.0))); return mix(c, float3(1.0, 0.90, 0.74), 0.55 * u.sunT.w * (1 - u.hor.w) * pow(max(0.0, m), 5.0)); }
 static float3 relOf(float4 p, constant Uni& u) { float2 n = p.xy / u.size * 2 - 1; n.y = -n.y; float4 a = u.inv * float4(n, 0.5, 1); float3 r = a.xyz / a.w; return r * (0.5 / p.z); }
 // 4단계 그림자 지도: 0..3 가까운 곳부터. 범위 밖이면 하늘빛으로 추정
-static float cloudShade(float3 rel, texture2d<float> wt, constant Uni& u) { if (u.cloud.z <= 0) return 1; float3 p = rel + float3(u.cam); float2 q = p.xz + float2(u.sun[0], u.sun[2]) / max(0.25f, float(u.sun[1])) * max(0.0f, u.cloud.x + 60 - p.y); float w = wt.sample(rep, (q + float2(u.cloud.w, u.cloud.w * 0.35)) / 16384.0, level(0)).r; return 1 - 0.55 * min(1.0f, u.cloud.z) * smoothstep(0.50, 0.68, w); }
+static float cloudShade(float3 rel, texture2d<float> wt, constant Uni& u) { if (u.cloud.z <= 0) return 1; float3 p = rel + float3(u.cam); float2 q = p.xz + float2(u.sun[0], u.sun[2]) / max(0.25f, float(u.sun[1])) * max(0.0f, u.cloud.x + 60 - p.y); float w = wt.sample(rep, (q + float2(u.cloud.w, u.cloud.w * 0.35)) / 9000.0, level(0)).r; return 1 - 0.55 * min(1.0f, u.cloud.z) * smoothstep(0.53, 0.68, w); }
 static float shadowMap(float3 rel, float3 n, float sky, depth2d_array<float> sm, sampler cs, constant Uni& u) {
     if (u.shOn == 0) return sky > 13 ? 1 : 0;
     for (int i = 0; i < 4; i++) { float4 info = u.shInfo[i]; if (info.w == 0) continue; float3 p = (u.sh[i] * float4(rel + n * info.x + float3(u.sun) * info.y, 1)).xyz; if (any(abs(p.xy) > 0.985) || p.z > 1 || p.z < 0) continue; float2 t = float2(p.x, -p.y) * 0.5 + 0.5; float s = 0, k = 0.75 / 2048.0; s += sm.sample_compare(cs, t + float2(-k, -k), i, p.z); s += sm.sample_compare(cs, t + float2(k, -k), i, p.z); s += sm.sample_compare(cs, t + float2(-k, k), i, p.z); s += sm.sample_compare(cs, t + float2(k, k), i, p.z); return s * 0.25; }
@@ -94,9 +94,18 @@ static float3 shadeModel(MV in, float3 c, thread float3& rel, constant Uni& u, d
 fragment float4 modelFS(MV in [[stage_in]], constant Uni& u [[buffer(0)]], texture2d_array<float> t [[texture(0)]], depth2d_array<float> sm [[texture(1)]], texture2d<float> wt [[texture(2)]], sampler cs [[sampler(2)]], sampler s [[sampler(1)]]) { float4 c = t.sample(s, in.uv, in.tex); if (c.a < 0.5) discard_fragment(); float3 rel = float3(0, 0, 1); float3 o = shadeModel(in, c.rgb, rel, u, sm, cs, wt); return fin(o, in.col.a, 1, normalize(rel), u); }
 fragment float4 tmodelFS(MV in [[stage_in]], constant Uni& u [[buffer(0)]], texture2d_array<float> t [[texture(0)]], depth2d_array<float> sm [[texture(1)]], texture2d<float> wt [[texture(2)]], sampler cs [[sampler(2)]], sampler s [[sampler(1)]]) { float4 c = t.sample(s, in.uv, in.tex); if (c.a < 0.02) discard_fragment(); float3 rel = float3(0, 0, 1); float3 o = shadeModel(in, c.rgb, rel, u, sm, cs, wt); return fin(o, in.col.a, mix(c.a, 1.0, float(in.far)), normalize(rel), u); }
 
+// 빈 땅을 수평선까지 채우는 바다/평지
+struct VV { float4 pos [[position]]; float3 rel; };
+vertex VV voidVS(uint vid [[vertex_id]], constant Uni& u [[buffer(0)]]) { uint t = vid / 3, k = vid % 3; const float2 c[4] = {float2(-1, -1), float2(1, -1), float2(1, 1), float2(-1, 1)}; float2 p = k == 0 ? float2(0) : c[(t + k - 1) & 3] * 250000; VV o; o.rel = float3(p.x, u.vd.x - u.cam[1], p.y); o.pos = u.vp * float4(o.rel, 1); return o; }
+static bool isVoid(float2 xz, float y, constant Uni& u, texture2d_array<uint> vt, texture2d<uint> vi) { float2 r = floor(xz / 512) - u.vd.yz; if (any(r < 0) || r.x >= vi.get_width() || r.y >= vi.get_height()) return true; uint i = vi.read(uint2(r)).x; if (!i) return true; uint2 c = uint2((xz - floor(xz / 512) * 512) / 4); uint l = vt.read(min(c, uint2(127)), i - 1).x; return l == 255 || float(l) * 4 - 64 > y; }
+fragment float4 voidFS(VV in [[stage_in]], constant Uni& u [[buffer(0)]], texture2d_array<float> t [[texture(0)]], depth2d_array<float> sm [[texture(1)]], texture2d<float> wt [[texture(2)]], texture2d_array<uint> vt [[texture(5)]], texture2d<uint> vi [[texture(6)]], sampler s [[sampler(0)]], sampler cs [[sampler(2)]]) {
+    float2 xz = in.rel.xz + float2(u.cam[0], u.cam[2]); if (!isVoid(xz, u.vd.x, u, vt, vi)) discard_fragment(); bool sea = u.vd.w == 1; float2 uv = xz; uint layer = uint(u.vt.x) + (sea ? uint(u.time * 10) % 32 : 0); float3 c = t.sample(s, uv, layer).rgb;
+    c *= sea ? float3(0.247, 0.463, 0.894) * 1.0 : float3(0.475, 0.753, 0.353); float a = 1; float d = length(in.rel); float3 v = in.rel / d; float sh = FX ? shadow(in.rel, float3(0, 1, 0), 15, sm, cs, wt, u) : 1; float3 o = FX ? lit(c, 1, 0, float3(0, 1, 0), sh, u) : flat(c, 1, 0, u); if (FX && sea) o = water(o, a, in.rel, sh, u);
+    float k = max(float(hazeOf(in.rel, u)), smoothstep(20000.0, 160000.0, d)); return fin(o, half(k), 1, v, u); }
+
 struct SV { float4 pos [[position]]; float3 dir; };
 vertex SV skyVS(uint vid [[vertex_id]], constant Uni& u [[buffer(0)]]) { float2 p = float2(vid == 1 ? 3 : -1, vid == 2 ? 3 : -1); SV o; o.pos = float4(p, 0, 1); float4 a = u.inv * float4(p, 0.5, 1); o.dir = a.xyz / a.w; return o; }
-fragment float4 skyFS(SV in [[stage_in]], constant Uni& u [[buffer(0)]]) { float3 c = skyColor(normalize(in.dir), u, true); return float4(c, 1); }
+fragment float4 skyFS(SV in [[stage_in]], constant Uni& u [[buffer(0)]]) { float3 c = skyColor(normalize(in.dir), u, true); c = c / max(1.0, max(c.r, max(c.g, c.b))); return float4(c, 1); }
 fragment void shCutFS(CV in [[stage_in]], constant Uni& u [[buffer(0)]], device const Rec* recs [[buffer(1)]], device const Mat* mats [[buffer(2)]], texture2d_array<float> t [[texture(0)]], sampler s [[sampler(0)]]) { if (cubeColor(in, mats, t, s, u, recs).a < 0.5) discard_fragment(); }
 fragment void shModelFS(MV in [[stage_in]], texture2d_array<float> t [[texture(0)]], sampler s [[sampler(1)]]) { if (t.sample(s, in.uv, in.tex).a < 0.5) discard_fragment(); }
 
@@ -113,7 +122,7 @@ kernel void noise3CS(texture3d<float, access::write> t [[texture(0)]], uint3 g [
 kernel void noise2CS(texture2d<float, access::write> t [[texture(0)]], uint2 g [[thread_position_in_grid]]) {
     float3 p = float3((float2(g) + 0.5) / float(t.get_width()), 0.37); float v = 0, a = 0.5; for (int o = 0; o < 5; o++) { v += a * perlin(p * float3(6 << o, 6 << o, 1), 6 << o, 40 + o); a *= 0.55; } t.write(float4(saturate(v * 0.95 + 0.5)), g); }
 static float cloudDens(float3 p, texture2d<float> wt, texture3d<float> nt, float4 cl, bool fine) {
-    float h = (p.y - cl.x) / (cl.y - cl.x); if (h <= 0 || h >= 1) return 0; float2 q = p.xz + float2(cl.w, cl.w * 0.35); float w = wt.sample(rep, q / 16384.0, level(0)).r; float c = saturate((w - 0.47) / 0.22); if (c <= 0) return 0;
+    float h = (p.y - cl.x) / (cl.y - cl.x); if (h <= 0 || h >= 1) return 0; float2 q = p.xz + float2(cl.w, cl.w * 0.35); float w = wt.sample(rep, q / 9000.0, level(0)).r; float c = saturate((w - 0.50) / 0.20); if (c <= 0) return 0;
     float top = mix(0.22, 1.0, c); float prof = smoothstep(0.0, 0.09, h) * smoothstep(top, top * 0.45, h); float3 s = float3(q.x, p.y, q.y); float d = c * 1.0 * prof + nt.sample(rep, s / 1300.0, level(0)).r * 0.95 - 0.98; if (d <= 0) return 0;
     if (fine) d -= (1 - nt.sample(rep, s / 310.0 + 0.3, level(0)).g) * 0.30 * (1 - saturate(d * 1.6)); return saturate(d * 2.6) * 0.055; }
 static float hg(float c, float g) { float k = 1 + g * g - 2 * g * c; return (1 - g * g) / (k * sqrt(k)); }
@@ -127,5 +136,5 @@ fragment float4 cloudFS(SV in [[stage_in]], constant Uni& u [[buffer(0)]], textu
     if (wsum <= 0) return float4(0, 0, 0, 1); float dist = avg / wsum, f = exp(-dist / 7000.0) * smoothstep(15000.0, 9000.0, dist) * min(1.0f, u.cloud.z); return float4(c * f, 1 - (1 - T) * f); }
 struct CV2 { float4 pos [[position]]; float2 uv; };
 vertex CV2 cloudVS(uint vid [[vertex_id]], constant Uni& u [[buffer(0)]]) { float2 p = float2(vid == 1 ? 3 : -1, vid == 2 ? 3 : -1); CV2 o; o.pos = float4(p, u.cam[1] > u.cloud.x ? 1 : 0, 1); o.uv = float2(p.x, -p.y) * 0.5 + 0.5; return o; }
-fragment float4 cloudMixFS(CV2 in [[stage_in]], texture2d<float> c [[texture(4)]]) { constexpr sampler s(filter::linear, address::clamp_to_edge); return c.sample(s, in.uv); }
+fragment float4 cloudMixFS(CV2 in [[stage_in]], texture2d<float> c [[texture(4)]]) { constexpr sampler s(filter::linear, address::clamp_to_edge); float2 p = 1 / float2(c.get_width(), c.get_height()); return c.sample(s, in.uv) * 0.25 + 0.1875 * (c.sample(s, in.uv + p * float2(1.2, 0.5)) + c.sample(s, in.uv + p * float2(-0.5, 1.2)) + c.sample(s, in.uv + p * float2(-1.2, -0.5)) + c.sample(s, in.uv + p * float2(0.5, -1.2))); }
 )MSL"

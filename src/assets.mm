@@ -291,7 +291,8 @@ u16 internState(const u8* raw, size_t n, int tag) {
         if (!val(tag) || name.empty()) { gUnknown.insert("(해석 불가 팔레트 항목)"); return 0; }
         return bake(name, P); } });
 }
-static int gWaterT, gLavaT; int waterTexture() { return gWaterT; } int lavaTexture() { return gLavaT; }
+static int gWaterT, gLavaT; int layerOf(const std::string& t) { for (auto& [k, x] : gTex) if (k.find(t) != std::string::npos && k != "?") return x.layer; return -1; }
+int waterTexture() { return gWaterT; } int lavaTexture() { return gLavaT; }
 u64 assetsKey() { return gKey; } std::string assetsVersion() { return gVer; }
 
 bool assetsInit(const std::string& over, AssetSink sink, std::string& err) {
@@ -303,7 +304,7 @@ bool assetsInit(const std::string& over, AssetSink sink, std::string& err) {
     struct stat st; stat(jar.c_str(), &st); gKey = hashBytes((const u8*)jar.data(), jar.size(), st.st_size); gVer = jar.substr(jar.rfind('/') + 1); if (ends(gVer, ".jar")) gVer.resize(gVer.size() - 4);
     Img q; q.w = q.h = 16; q.px.resize(1024); for (int i = 0; i < 256; i++) { bool a = ((i & 15) < 8) != (i < 128); u8 c[4] = {(u8)(a ? 200 : 60), 0, (u8)(a ? 200 : 60), 255}; memcpy(&q.px[i * 4], c, 4); } addTex("?", q, 1);
     const char* cn[3] = {"grass", "foliage", "dry_foliage"}; for (int i = 0; i < 3; i++) { std::vector<u8> b; if (Z.get(std::string("assets/minecraft/textures/colormap/") + cn[i] + ".png", b)) png(b, cmap[i]); }
-    gBiomes[0] = makeBiome("plains"); S.materials[0] = {0, 0, 0xffffff, 0xffffff, 0}; gWaterT = tex("block/water_still").layer; gLavaT = tex("block/lava_still").layer; return true;
+    gBiomes[0] = makeBiome("plains"); S.materials[0] = {0, 0, 0xffffff, 0xffffff, 0}; gWaterT = tex("block/water_still").layer; gLavaT = tex("block/lava_still").layer; tex("block/grass_block_top"); return true;
 }
 
 std::string texName(int l) { for (auto& [k, t] : gTex) if (t.layer == l) return k; return "?"; }
