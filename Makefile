@@ -8,7 +8,7 @@ $(BIN): $(OBJ) Info.plist
 	mkdir -p $(dir $@) && cp Info.plist $(APP)/Contents/
 	clang++ -mmacosx-version-min=14.0 $(OBJ) $(LIBS) -o $@
 	codesign -s - -f $(APP) 2>/dev/null
-build/%.o: src/% src/core.hpp src/engine.hpp src/shaders.inc src/ui.hpp src/pt.hpp
+build/%.o: src/% src/core.hpp src/engine.hpp src/shaders.inc src/ui.hpp src/pt.hpp src/core_engine.hpp src/plat.hpp src/simd_shim.hpp
 	@mkdir -p build
 	clang++ $(FLAGS) -c $< -o $@
 clean:
