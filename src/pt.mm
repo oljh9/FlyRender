@@ -61,7 +61,7 @@ static bool trace(float3 o, float3 d, float tmax, bool shadow, thread Hit& h, th
                 if ((fl & 8) && fluid != pf) {
                     if (fluid == 1) { uint uf = w.pb[idAt(c + int3(0, 1, 0), w, u)].flags; bool open = !(uf & 9) && s == 1; float sy = open ? 0.89 : 1.0, ey = o.y + d.y * t - float(c.y), th = t; bool hit = false, top = false;
                         if (ax == 1 && stp.y < 0) { top = true; if (open) { th = (float(c.y) + sy - o.y) * inv.y; hit = th <= tout; } else hit = true; } else if (ey <= sy) hit = true; else if (d.y < 0) { th = (float(c.y) + sy - o.y) * inv.y; hit = th <= tout; top = true; }
-                        if (hit && th < best) { best = th; bn = top ? float3(0, 1, 0) : n; kind = 1; wat = true; thin = false; bk = float4(tintOf(4, c, w, u), 1); } }
+                        if (hit && th < best) { best = th; bn = top ? float3(0, 1, 0) : n; kind = s > 1 ? 0 : 1; wat = true; thin = false; bk = s > 1 ? float4(rgbu(pb.top), 1) : float4(tintOf(4, c, w, u), 1); } }
                     else if (t < best) { best = t; bn = n; kind = 0; bk = float4(rgbu(pb.top), 1); lvl = 15; } }
                 if (best > 1e29 && !(fl & 12) && (fl & 16)) { best = t; bk = float4(rgbu(dir == 1 ? pb.top : pb.side), 1); }
                 if (best < 1e29) { if (best >= t1) return false; if (shadow && kind) tr *= kind == 1 ? float3(0.74, 0.86, 0.90) : mix(float3(1), toLin(bk.rgb), bk.a) * 0.93; else { h.t = best; h.n = bn; h.col = toLin(bk.rgb); h.a = bk.a; h.kind = kind; h.thin = thin; h.emit = lvl && !wat ? h.col * float(lvl * lvl) / 225.0 : float3(0); return true; } }
@@ -71,6 +71,8 @@ static bool trace(float3 o, float3 d, float tmax, bool shadow, thread Hit& h, th
     }
     return false;
 }
+static float3 tm(float3 c, float ex) { c *= ex; c = saturate(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14)); return pow(c, float3(1 / 2.2)); }
+static float3 itm(float3 d, float ex) { float3 y = min(pow(d, float3(2.2)), float3(0.985)), a = 2.43 * y - 2.51, b = 0.59 * y - 0.03, c = 0.14 * y; return (-b - sqrt(max(b * b - 4 * a * c, float3(0)))) / (2 * a) / ex; }
 static float3 cosDir(float3 n, thread uint& seed) { float a = 6.2831853 * rnd(seed), z = rnd(seed) * 2 - 1, r = sqrt(max(0.0, 1 - z * z)); return normalize(n + float3(r * cos(a), r * sin(a), z) * 0.999); }
 kernel void ptCS(texture2d<float, access::read> acc [[texture(0)]], texture2d<float, access::write> outp [[texture(1)]], texture2d_array<float> tex [[texture(2)]], constant PU& u [[buffer(0)]], device const uint* brick [[buffer(1)]], device const ushort* pool [[buffer(2)]], device const PB* pbs [[buffer(3)]], device const uint* mref [[buffer(4)]], device const MQ* mq [[buffer(5)]], device const uint* tint [[buffer(6)]], device const uchar* biome [[buffer(7)]], device const LI* lidx [[buffer(8)]], device const uint* llist [[buffer(9)]], device const Em* em [[buffer(10)]], uint2 gid [[thread_position_in_grid]]) {
     uint2 g = uint2(gid.x, gid.y + u.y0); if (g.x >= u.w || g.y >= u.h) return; uint seed = (g.y * u.w + g.x) * 9781u + u.frame * 6271u + 17u; rnd(seed); W w = {brick, pool, pbs, mref, mq, tint, biome}; float s = u.misc.z;
@@ -92,7 +94,7 @@ kernel void ptCS(texture2d<float, access::read> acc [[texture(0)]], texture2d<fl
               if (nl > 0 && dl > 0.05) { Hit h2; float3 t3 = float3(1); if (!(dl > 0.95 && trace(po, ld, dl - 0.9, true, h2, t3, 0.02, w, u, tex))) { float db = dl * s; L += T * h.col * e.col.rgb * u.misc.x * nl * t3 * (float(li.n) * li.w) * 9.0 / (db * db + 1.5); } } } }
         T *= h.col; if (b >= 2) { float q = min(0.95, max(T.r, max(T.g, T.b))); if (rnd(seed) >= q) break; T /= q; } if (h.thin && rnd(seed) < 0.4) { n = -n; po = P + n * 2e-3; } d = cosDir(n, seed); o = po; spec = false;
     }
-    float4 a = acc.read(g); if (!miss) { L = min(L, float3(24.0)); float k = u.misc2.x * (1 - exp(-dist0 / 9000.0)); float3 hd = d0; hd.y = max(hd.y, 0.03); L = mix(L, toLin(mix(skyColor(normalize(hd), u, false), u.hor.rgb, 0.25) * float3(0.90, 0.94, 1.0)) * 1.6, k); a += float4(L, 1); } outp.write(a, g);
+    float4 a = acc.read(g); if (!miss) { L = min(L, float3(24.0)); float k = u.misc2.x * (1 - exp(-dist0 / 9000.0)); float3 hd = d0; hd.y = max(hd.y, 0.03); float ex = exp2(u.misc.w) * 0.60; if (k > 0.002) L = itm(mix(tm(L, ex), mix(skyColor(normalize(hd), u, false), u.hor.rgb, 0.25) * float3(0.90, 0.94, 1.0), k), ex); a += float4(L, 1); } outp.write(a, g);
 }
 kernel void resolveCS(texture2d<float, access::read> acc [[texture(0)]], texture2d<float, access::read> back [[texture(1)]], texture2d<float, access::write> outp [[texture(2)]], constant PU& u [[buffer(0)]], uint2 g [[thread_position_in_grid]]) {
     if (g.x >= u.w || g.y >= u.h) return; float4 a = acc.read(g); float n = max(1.0, float(u.frame)); float3 c = a.a > 0 ? a.rgb / a.a : float3(0); c *= exp2(u.misc.w) * 0.60; c = saturate(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14)); c = pow(c, float3(1 / 2.2));

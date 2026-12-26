@@ -8,6 +8,11 @@ std::vector<WorldItem> findWorlds();  // saves 폴더 아래의 월드(최근 �
 @protocol UIHost
 - (void)cmd:(NSString*)c value:(double)v; - (void)pickMap:(NSString*)path; - (NSDictionary*)uiState;
 @end
+// 화면 위에 띄우는 둥근 정보 상자. 글이 비면 숨는다
+@interface Pill : NSVisualEffectView
+@property(nonatomic, copy) NSString* string;
+- (instancetype)initMono:(BOOL)mono;
+@end
 @interface Sidebar : NSVisualEffectView
 - (instancetype)initWithHost:(id<UIHost>)h; - (void)sync; - (void)syncMaps;
 @end
