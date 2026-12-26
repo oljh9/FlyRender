@@ -58,7 +58,7 @@ Everything is in the sidebar and the menu bar. The keyboard is only needed for f
 - Click the view to start flying and press Esc to release the mouse. WASD moves, Space and Shift go up and down, and holding Ctrl or Command flies 8 times faster.
 - Add a scene with "＋", set its resolution and samples, and press the render button. Photos and renders are saved to `~/Pictures/FlyRender`.
 
-The interface is currently in Korean.
+The interface is in English. Korean is available under View › Language.
 
 ## Limits
 

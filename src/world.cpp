@@ -206,7 +206,7 @@ bool openWorld(const std::string& in, const std::string& dim, WorldInfo& w, std:
     else if (dim == "end") c = {root + "/dimensions/minecraft/the_end/region", root + "/DIM1/region"};
     else c = {root + "/dimensions/minecraft/overworld/region", root + "/region", root};
     for (auto& d : c) if (isDir(d) && hasMca(d)) { w.regionDir = d; break; }
-    if (w.regionDir.empty()) { err = "이 폴더에서 지역 파일(.mca)을 찾지 못했습니다:\n" + root; return false; }
+    if (w.regionDir.empty()) { err = std::string(TR("No region files (.mca) were found in this folder:\n", "이 폴더에서 지역 파일(.mca)을 찾지 못했습니다:\n")) + root; return false; }
     w.dim = dim; w.root = root; w.name = root.substr(root.rfind('/') + 1);
     DIR* d = opendir(w.regionDir.c_str());
     while (auto* e = readdir(d)) { int x, z, n = 0; if (sscanf(e->d_name, "r.%d.%d.mca%n", &x, &z, &n) == 2 && n && !e->d_name[n]) { auto r = std::make_unique<Region>(); r->rx = x; r->rz = z; r->path = w.regionDir + "/" + e->d_name; w.regions.push_back(std::move(r)); } }
@@ -217,7 +217,7 @@ bool openWorld(const std::string& in, const std::string& dim, WorldInfo& w, std:
         for (int k = 0; k < 1024; k++) r.count += r.has(k); });
     std::erase_if(w.regions, [](auto& r) { return r->count == 0; });
     for (auto& r : w.regions) { w.map[WorldInfo::key(r->rx, r->rz)] = r.get(); w.chunks += r->count; }
-    if (w.regions.empty()) { err = "지역 파일에 청크가 없습니다."; return false; }
+    if (w.regions.empty()) { err = TR("The region files contain no chunks.", "지역 파일에 청크가 없습니다."); return false; }
     if (dim == "nether" || dim == "end") return true;
     auto nbtFile = [&](const std::string& f, auto cb) { std::vector<u8> raw, o; size_t n; if (slurp(f, raw) && inflateAny(1, raw.data(), raw.size(), o, n)) { Rd r{o.data(), o.data() + n}; r.b(); r.s(); cb(r); } };
     auto playerTag = [&](Rd& r) { return [&](int t, std::string_view k) {

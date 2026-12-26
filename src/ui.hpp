@@ -3,6 +3,8 @@
 #import <AppKit/AppKit.h>
 #include <string>
 #include <vector>
+extern bool gKorean;
+#define T(en, ko) (gKorean ? (ko) : (en))
 struct WorldItem { std::string path, label; double mtime; };
 std::vector<WorldItem> findWorlds();  // saves 폴더 아래의 월드(최근 것부터). 이름과 날짜만 읽는다
 @protocol UIHost

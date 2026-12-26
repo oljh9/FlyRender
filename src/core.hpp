@@ -12,6 +12,8 @@
 #include <vector>
 
 using u8 = uint8_t; using u16 = uint16_t; using u32 = uint32_t; using u64 = uint64_t;
+extern bool gKorean;  // 화면 언어. 기본은 영어
+static inline const char* TR(const char* en, const char* ko) { return gKorean ? ko : en; }
 double nowSec();
 double sinceStart();
 void logf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
