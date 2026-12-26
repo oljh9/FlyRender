@@ -1,6 +1,6 @@
 # FlyRender
 
-**The fast Minecraft world renderer for macOS.** Open a map tens of thousands of blocks wide in under a second, see all of it at once, fly through it at 120 fps, and path-trace a 4K still in about a minute.
+**The fast Minecraft world renderer for macOS and Windows.** Open a map tens of thousands of blocks wide in under a second, see all of it at once, fly through it at 120 fps, and path-trace a 4K still in about a minute.
 
 ![Sunset over a city map](docs/images/sunset-old-town.jpg)
 
@@ -41,14 +41,18 @@ There is no render distance. Far terrain is drawn from a level-of-detail cache b
 
 ## Install
 
-Requirements: an Apple Silicon Mac on macOS 14 or later, and a local Minecraft Java Edition installation. FlyRender reads block models and textures from your own installation at run time. No Minecraft assets are included.
+FlyRender needs a local Minecraft Java Edition installation. It reads block models and textures from your own installation at run time. No Minecraft assets are included.
 
-Download `FlyRender.zip` from [Releases](https://github.com/oljh9/FlyRender/releases), unzip it and move the app to Applications. The app is not notarized, so the first time you open it, right-click it and choose Open.
+**macOS** (Apple Silicon, macOS 14 or later): download `FlyRender.zip` from [Releases](https://github.com/oljh9/FlyRender/releases), unzip it and move the app to Applications. The app is not notarized, so the first time you open it, right-click it and choose Open.
 
-To build from source you need the Xcode command line tools:
+**Windows** (64-bit Windows 10 or 11, a Direct3D 11 graphics card): download `FlyRender-windows-x64.zip` from [Releases](https://github.com/oljh9/FlyRender/releases), unzip it and run `FlyRender.exe`. The program is not code-signed, so Windows SmartScreen may ask you to confirm with "More info" and "Run anyway".
+
+To build from source on macOS you need the Xcode command line tools:
 
     make
     open build/FlyRender.app
+
+On Windows, build with LLVM clang and the Windows SDK. The exact command is in [.github/workflows/windows.yml](.github/workflows/windows.yml).
 
 ## Use
 
@@ -62,7 +66,8 @@ The interface is in English. Korean is available under View › Language.
 
 ## Limits
 
-- macOS only (Metal). There is no Windows or Linux build.
+- The Windows version (Direct3D 11) has the same real-time renderer, effects, menus and photos, but scene render (path tracing) is macOS only for now. There is no Linux build.
+- The Windows version has been built and rendered on a Windows build server with a software graphics adapter and a small test world. It has not yet been run on a real graphics card or timed, so the speed figures above are for macOS.
 - A scene render path-traces a grid of about 1,000 blocks around the camera (coarser cells when the camera is high up). Terrain and clouds beyond that come from the real-time view. There is no denoiser, so night scenes need more samples.
 - Entities such as item frames and armor stands, and sign text, are not drawn. Chests, banners and heads are simplified. Modded blocks are drawn as stone.
 - Worlds older than 1.16 have not been tested.
