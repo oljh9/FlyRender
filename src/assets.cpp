@@ -148,11 +148,13 @@ template <class F> static u32 cachedId(u64 h, std::unordered_map<u64, u32>& loca
 }
 static u64 hashBytes(const u8* p, size_t n, u64 h) { h ^= n * 0x9E3779B97F4A7C15ull; while (n >= 8) { u64 v; memcpy(&v, p, 8); h = (h ^ v) * 0xff51afd7ed558ccdull; h ^= h >> 32; p += 8; n -= 8; } u64 v = 0; memcpy(&v, p, n); h = (h ^ v) * 0xc4ceb9fe1a85ec53ull; return h ^ h >> 29; }
 u8 internBiome(std::string_view n) { static std::unordered_map<u64, u32> g; static std::shared_mutex sm; static thread_local std::unordered_map<u64, u32> l; return cachedId(hashBytes((const u8*)n.data(), n.size(), 7), l, g, sm, [&]() -> u32 { int i = gNB; if (i >= 255) return 0; gBiomes[i] = makeBiome(std::string(n)); gNB = i + 1; return i; }); }
+static int gNMat = 1, gNTint = 0; static u32 gNRefs = 0, gNQuads = 0;
+void assetsUsage(u32& mats, u32& quads, u32& tints) { mats = gNMat; quads = gNQuads; tints = gNTint; }
 u16 internMaterial(u16 t, u16 ov, u32 c, u32 oc, u32 fl) {
-    static std::unordered_map<u64, u32> g; static std::shared_mutex sm; static thread_local std::unordered_map<u64, u32> l; GpuMaterial m{t, ov, c, oc, fl}; static int n = 1;
+    static std::unordered_map<u64, u32> g; static std::shared_mutex sm; static thread_local std::unordered_map<u64, u32> l; GpuMaterial m{t, ov, c, oc, fl}; int& n = gNMat;
     return cachedId(hashBytes((u8*)&m, sizeof m, 3), l, g, sm, [&]() -> u32 { if (n > 65535) return 0; S.materials[n] = m; return n++; });
 }
-u16 internTint(u32 c) { static std::unordered_map<u64, u32> g; static std::shared_mutex sm; static thread_local std::unordered_map<u64, u32> l; static int n = 0; return cachedId(c + 1, l, g, sm, [&]() -> u32 { if (n > 4095) return 0; S.tints[n] = c; return n++; }); }
+u16 internTint(u32 c) { static std::unordered_map<u64, u32> g; static std::shared_mutex sm; static thread_local std::unordered_map<u64, u32> l; int& n = gNTint; return cachedId(c + 1, l, g, sm, [&]() -> u32 { if (n > 4095) return 0; S.tints[n] = c; return n++; }); }
 void lodColor(const LodColor& c, u8 b, float o[3]) { if (!c.tint) { memcpy(o, c.base, 12); return; } u32 t = tintRGB(c.tint, b); o[0] = c.base[0] + c.tinted[0] * gSrgbToLin[t >> 16 & 255]; o[1] = c.base[1] + c.tinted[1] * gSrgbToLin[t >> 8 & 255]; o[2] = c.base[2] + c.tinted[2] * gSrgbToLin[t & 255]; }
 
 // ---------------------------------------------------------------- 모델
@@ -230,7 +232,7 @@ static u8 tintFor(const std::string& n, const Props& p) {
     if (n == "water_cauldron") return TINT_WATER; return TINT_GRASS;
 }
 static int facingRot(const Props& p) { auto i = p.find("facing"); if (i != p.end()) return i->second == "east" ? 90 : i->second == "south" ? 180 : i->second == "west" ? 270 : 0; i = p.find("rotation"); if (i != p.end()) return ((atoi(i->second.c_str()) + 2) / 4 * 90 + 180) % 360; return 0; }
-static u32 gNRefs = 0, gNQuads = 0; static std::map<std::string, u16> gGroups;
+static std::map<std::string, u16> gGroups;
 
 static u16 bake(std::string name, const Props& P) {
     name = strip(name); static const std::map<std::string, std::string> ren = {{"grass", "short_grass"}, {"grass_path", "dirt_path"}, {"chain", "iron_chain"}, {"sign", "oak_sign"}, {"wall_sign", "oak_wall_sign"}};

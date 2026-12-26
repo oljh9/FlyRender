@@ -1,0 +1,30 @@
+name: windows
+on:
+  push:
+    branches: [windows, main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: pwsh
+        run: |
+          clang++ --version
+          clang++ -std=c++20 -O2 -D_USE_MATH_DEFINES -D_CRT_SECURE_NO_WARNINGS -DUNICODE -Wno-deprecated-declarations src/world.cpp src/lod.cpp src/mesh.cpp src/assets.cpp src/plat.cpp src/core_engine.cpp src/win/d3d_engine.cpp src/win/main_win.cpp -o FlyRender.exe -ld3d11 -ldxgi -ld3dcompiler -luser32 -lgdi32 -lole32
+      - name: Test world
+        shell: pwsh
+        run: python tools/gen_test_world.py testdata
+      - name: Render (software adapter)
+        shell: pwsh
+        run: |
+          ./FlyRender.exe testdata/world --jar testdata/test.jar --warp --no-cache --pos 20,95,20,-45,25 --time 16 --size 1280x720 --shot shot_block.png
+          ./FlyRender.exe testdata/world --jar testdata/test.jar --warp --no-cache --time 10 --size 1280x720 --shot shot_overview.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-build
+          path: |
+            FlyRender.exe
+            shot_*.png

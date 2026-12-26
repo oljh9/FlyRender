@@ -69,6 +69,7 @@ struct AssetSink {  // 렌더러가 제공하는 공유 메모리
 constexpr int MAX_LAYERS = 2048, MAX_MODEL_QUADS = 1 << 19;
 bool assetsInit(const std::string& jarOverride, AssetSink sink, std::string& err);
 u64 assetsKey(); std::string texName(int layer);
+void assetsUsage(u32& materials, u32& modelQuads, u32& tints);  // 지금까지 만든 개수
 std::string assetsVersion();
 int waterTexture(); int lavaTexture(); int layerOf(const std::string& tex);  // 없으면 -1
 std::vector<std::string> unknownBlocks();
