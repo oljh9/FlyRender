@@ -5,7 +5,7 @@
 static const char* kHlsl =
 #include "shaders_hlsl.inc"
     ;
-#define CHECK(hr, what) do { if (FAILED(hr)) { char b[160]; snprintf(b, sizeof b, "%s failed (0x%08x)", what, (unsigned)(hr)); err = b; return false; } } while (0)
+#define CHECK(hr, what) do { HRESULT hr__ = (hr); if (FAILED(hr__)) { char msg__[160]; snprintf(msg__, sizeof msg__, "%s failed (0x%08x)", what, (unsigned)hr__); err = msg__; return false; } } while (0)
 
 bool EngineD3D::compile(const char* entry, const char* profile, int fxOn, ComPtr<ID3DBlob>& out, std::string& err) {
     D3D_SHADER_MACRO mac[] = {{"FX", fxOn ? "1" : "0"}, {nullptr, nullptr}}; ComPtr<ID3DBlob> msg; HRESULT hr = D3DCompile(kHlsl, strlen(kHlsl), "shaders.hlsl", mac, nullptr, entry, profile, D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &out, &msg);

@@ -12,7 +12,7 @@ jobs:
         shell: pwsh
         run: |
           clang++ --version
-          clang++ -std=c++20 -O2 -D_USE_MATH_DEFINES -D_CRT_SECURE_NO_WARNINGS -DUNICODE -Wno-deprecated-declarations src/world.cpp src/lod.cpp src/mesh.cpp src/assets.cpp src/plat.cpp src/core_engine.cpp src/win/d3d_engine.cpp src/win/main_win.cpp -o FlyRender.exe -ld3d11 -ldxgi -ld3dcompiler -luser32 -lgdi32 -lole32
+          clang++ -std=c++20 -O2 -D_USE_MATH_DEFINES -D_CRT_SECURE_NO_WARNINGS -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -DUNICODE -Wno-deprecated-declarations src/world.cpp src/lod.cpp src/mesh.cpp src/assets.cpp src/plat.cpp src/core_engine.cpp src/win/d3d_engine.cpp src/win/main_win.cpp -o FlyRender.exe -ld3d11 -ldxgi -ld3dcompiler -luser32 -lgdi32 -lole32
       - name: Test world
         shell: pwsh
         run: python tools/gen_test_world.py testdata
