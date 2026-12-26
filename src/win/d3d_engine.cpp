@@ -128,9 +128,9 @@ void EngineD3D::render(ID3D11Texture2D* target, const Camera& cam, double time, 
 }
 bool EngineD3D::photo(const Camera& cam, double time, int w, int h, const std::string& path, std::string& err) {
     D3D11_TEXTURE2D_DESC t{}; t.Width = w; t.Height = h; t.MipLevels = 1; t.ArraySize = 1; t.Format = DXGI_FORMAT_R8G8B8A8_UNORM; t.SampleDesc.Count = 1; t.BindFlags = D3D11_BIND_RENDER_TARGET; ComPtr<ID3D11Texture2D> target, staging; CHECK(dev->CreateTexture2D(&t, nullptr, &target), "photo target");
-    t.BindFlags = 0; t.Usage = D3D11_USAGE_STAGING; t.CPUAccessFlags = D3D11_CPU_ACCESS_READ; CHECK(dev->CreateTexture2D(&t, nullptr, &staging), "photo readback"); bool aq = autoQ; autoQ = false; render(target.Get(), cam, time, false); autoQ = aq;
-    ctx->CopyResource(staging.Get(), target.Get()); D3D11_MAPPED_SUBRESOURCE m; CHECK(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m), "photo map"); std::vector<u8> px((size_t)w * h * 4); for (int y = 0; y < h; y++) memcpy(&px[(size_t)y * w * 4], (u8*)m.pData + (size_t)y * m.RowPitch, (size_t)w * 4); ctx->Unmap(staging.Get(), 0); for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
-    if (!savePNG(path, w, h, px.data())) { err = "could not write " + path; return false; } return true;
+    t.BindFlags = 0; t.Usage = D3D11_USAGE_STAGING; t.CPUAccessFlags = D3D11_CPU_ACCESS_READ; CHECK(dev->CreateTexture2D(&t, nullptr, &staging), "photo readback"); bool aq = autoQ; autoQ = false; render(target.Get(), cam, time, false); autoQ = aq; if (trace) logf("photo: rendered");
+    ctx->CopyResource(staging.Get(), target.Get()); D3D11_MAPPED_SUBRESOURCE m; CHECK(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m), "photo map"); if (trace) logf("photo: mapped %p pitch %u, device %08x", m.pData, m.RowPitch, (unsigned)dev->GetDeviceRemovedReason()); std::vector<u8> px((size_t)w * h * 4); for (int y = 0; y < h; y++) memcpy(&px[(size_t)y * w * 4], (u8*)m.pData + (size_t)y * m.RowPitch, (size_t)w * 4); ctx->Unmap(staging.Get(), 0); for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
+    if (trace) logf("photo: copied"); if (!savePNG(path, w, h, px.data())) { err = "could not write " + path; return false; } if (trace) logf("photo: saved"); return true;
 }
 #include <wincodec.h>
 // WIC로 압축된 PNG를 쓴다
