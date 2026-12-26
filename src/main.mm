@@ -8,8 +8,9 @@
 #include <sys/resource.h>
 #include "engine.hpp"
 #import "ui.hpp"
+#include "pt.hpp"
 
-struct Opt { std::string world, dim = "overworld", jar, shot; bool pos = false, bench = false, noCache = false, player = false, full = false, all = false, scan = false, fullMode = false, noFx = false, noCloud = false; float hour = 10; int voidMode = 0; bool noMist = false; std::string swap; Camera cam; int w = 1512, h = 920, threads = 0; float quality = 0; int samples = 4; } O;
+struct Opt { std::string pt; int spp = 64; float sun = 1, lamp = 1, dof = 0, expo = 0; std::string world, dim = "overworld", jar, shot; bool pos = false, bench = false, noCache = false, player = false, full = false, all = false, scan = false, fullMode = false, noFx = false, noCloud = false; float hour = 10; int voidMode = 0; bool noMist = false; std::string swap; Camera cam; int w = 1512, h = 920, threads = 0; float quality = 0; int samples = 4; } O;
 static u64 footprint() { task_vm_info_data_t i; mach_msg_type_number_t n = TASK_VM_INFO_COUNT; task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&i, &n); return i.phys_footprint; }
 static double pct(std::vector<float> v, double p) { if (v.empty()) return 0; std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, (size_t)(p * v.size()))]; }
 static double mean(const std::vector<float>& v) { double s = 0; for (float x : v) s += x; return v.empty() ? 0 : s / v.size(); }
@@ -17,18 +18,19 @@ static Camera playerCam(const WorldInfo& w) { Camera c; const double* p = w.hasP
 static void savePNG(id<MTLTexture> t, const std::string& f) { size_t w = t.width, h = t.height; std::vector<u8> b(w * h * 4); [t getBytes:b.data() bytesPerRow:w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0]; CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); CGContextRef c = CGBitmapContextCreate(b.data(), w, h, 8, w * 4, cs, (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little); CGImageRef im = CGBitmapContextCreateImage(c); CGImageDestinationRef d = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:@(f.c_str())], (__bridge CFStringRef)UTTypePNG.identifier, 1, nil); CGImageDestinationAddImage(d, im, nil); CGImageDestinationFinalize(d); CFRelease(d); CGImageRelease(im); CGContextRelease(c); CGColorSpaceRelease(cs); }
 
 @interface View : MTKView { @public NSMutableSet<NSNumber*>* keys; bool captured; float dx, dy; double speed; bool shift, ctrl; } - (void)capture:(bool)c; @end
-@interface App : NSObject <NSApplicationDelegate, MTKViewDelegate, NSWindowDelegate, UIHost, NSMenuItemValidation> { @public Sidebar* side; NSLayoutConstraint *wide, *narrow; NSMutableArray<NSMutableDictionary*>* scenes; int sel; long sceneVer; NSString* renderNote; bool busy; double goalHour; bool flow; double noteT; NSString* note; NSString* lastPhoto; std::unique_ptr<Engine> eng; Camera cam; NSWindow* win; View* view; CATextLayer* hud; double last, hudT; simd_double3 vel; bool showHud; int fc; double fpsT; float fps; bool loggedAll, loggedFirst; int benchPhase; double benchT; std::vector<float> ft; std::vector<float> cpu; Camera goFrom, goTo; double goT; u32 maxQ, maxD; u64 benchFrames; bool mapAll, wasMap; double lastEnd; bool loggedFull; } - (void)key:(int)k; - (BOOL)openMap:(std::string)path dim:(std::string)dim; @end
+@class App;
+@interface App : NSObject <NSApplicationDelegate, MTKViewDelegate, NSWindowDelegate, UIHost, NSMenuItemValidation> { @public Sidebar* side; NSLayoutConstraint *wide, *narrow; NSMutableArray<NSMutableDictionary*>* scenes; int sel; long sceneVer; NSString* renderNote; bool busy; std::unique_ptr<PathTracer> pt; bool showing; NSString* renderName; double goalHour; bool flow; double noteT; NSString* note; NSString* lastPhoto; std::unique_ptr<Engine> eng; Camera cam; NSWindow* win; View* view; CATextLayer* hud; double last, hudT; simd_double3 vel; bool showHud; int fc; double fpsT; float fps; bool loggedAll, loggedFirst; int benchPhase; double benchT; std::vector<float> ft; std::vector<float> cpu; Camera goFrom, goTo; double goT; u32 maxQ, maxD; u64 benchFrames; bool mapAll, wasMap; double lastEnd; bool loggedFull; } - (void)key:(int)k; - (BOOL)dismissRender; - (BOOL)openMap:(std::string)path dim:(std::string)dim; @end
 
 @implementation View
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent*)e { return YES; }
 - (void)capture:(bool)c { if (c == captured) return; captured = c; shift = ctrl = false; CGAssociateMouseAndMouseCursorPosition(!c); if (c) [NSCursor hide]; else [NSCursor unhide]; dx = dy = 0; if (!c) [keys removeAllObjects]; }
-- (void)mouseDown:(NSEvent*)e { [self capture:true]; }
+- (void)mouseDown:(NSEvent*)e { if ([(id)NSApp.delegate dismissRender]) return; [self capture:true]; }
 - (void)mouseMoved:(NSEvent*)e { if (captured) dx += e.deltaX, dy += e.deltaY; }
 - (void)mouseDragged:(NSEvent*)e { [self mouseMoved:e]; }
 - (void)rightMouseDragged:(NSEvent*)e { [self mouseMoved:e]; }
 - (void)scrollWheel:(NSEvent*)e { double d = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY * .004 : e.scrollingDeltaY * .08; speed = std::clamp(speed * exp(d), 1.0, 5000.0); }
-- (void)keyDown:(NSEvent*)e { if (e.keyCode == 53) { [self capture:false]; return; } if (!e.isARepeat) { [keys addObject:@(e.keyCode)]; [(App*)NSApp.delegate key:e.keyCode]; } }
+- (void)keyDown:(NSEvent*)e { if (e.keyCode == 53) { [self capture:false]; [(id)NSApp.delegate dismissRender]; return; } if (!e.isARepeat) { [keys addObject:@(e.keyCode)]; [(App*)NSApp.delegate key:e.keyCode]; } }
 - (void)keyUp:(NSEvent*)e { [keys removeObject:@(e.keyCode)]; }
 - (void)flagsChanged:(NSEvent*)e { shift = e.modifierFlags & NSEventModifierFlagShift; ctrl = e.modifierFlags & (NSEventModifierFlagControl | NSEventModifierFlagCommand); }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)i { return NSDragOperationLink; }
@@ -43,7 +45,7 @@ static void savePNG(id<MTLTexture> t, const std::string& f) { size_t w = t.width
 // 앱을 끄지 않고 맵을 바꾼다. 새 맵을 여는 데 실패하면 지금 맵을 그대로 둔다
 - (BOOL)openMap:(std::string)path dim:(std::string)dim {
     WorldInfo w; std::string err; double t0 = nowSec(); if (!openWorld(path, dim, w, err)) { logf("오류: %s", err.c_str()); [self fail:err]; [side syncMaps]; return NO; }
-    [view capture:false]; view.paused = YES; logf("월드 '%s': 지역 %zu개, 청크 %lld개", w.name.c_str(), w.regions.size(), w.chunks); eng->unload(); eng->load(std::move(w)); logf("맵 교체 %.2f초", nowSec() - t0);
+    if (busy) [self cancelRender]; showing = false; [view capture:false]; view.paused = YES; logf("월드 '%s': 지역 %zu개, 청크 %lld개", w.name.c_str(), w.regions.size(), w.chunks); eng->unload(); eng->load(std::move(w)); logf("맵 교체 %.2f초", nowSec() - t0);
     win.title = [@"FlyRender - " stringByAppendingString:@(eng->world.name.c_str())]; cam = eng->overview(view.drawableSize.width / view.drawableSize.height); goT = -1; vel = 0; mapAll = false; wasMap = true; loggedAll = loggedFirst = loggedFull = false; last = nowSec(); view.paused = NO; [self remember:@(eng->world.root.c_str())]; [self loadScenes]; [side syncMaps]; [win makeFirstResponder:view]; return YES;
 }
 // 사진 찍기: 지금 보이는 장면을 화면 정보 없이, 가로 3840픽셀 이상으로 한 번 그려 저장한다
@@ -92,8 +94,19 @@ static void savePNG(id<MTLTexture> t, const std::string& f) { size_t w = t.width
     m = menu(@"씬"); add(m, @"지금 시점을 씬으로 추가", @"scene.add", 1, @"n"); add(m, @"선택한 씬 렌더", @"scene.render", 1, @"r"); add(m, @"렌더 취소", @"scene.cancel", 1, @"."); add(m, @"결과 폴더 열기", @"scene.folder", 1, @"");
     m = menu(@"도움말"); add(m, @"조작법", @"help", 1, @"/"); add(m, @"후원하기…", @"donate", 1, @""); NSApp.mainMenu = bar;
 }
-- (void)startRender { renderNote = @"씬 렌더러를 준비하고 있습니다."; }
-- (void)cancelRender { busy = false; }
+// 씬 렌더: 진행되는 동안 창에는 쌓여 가는 결과를 보여 준다. 끝나면 사진 폴더에 저장한다
+- (void)startRender { if (busy || sel < 0 || sel >= (int)scenes.count) return; NSDictionary* q = scenes[sel]; SceneOpt so; so.cam.x = [q[@"x"] doubleValue]; so.cam.y = [q[@"y"] doubleValue]; so.cam.z = [q[@"z"] doubleValue]; so.cam.yaw = [q[@"yaw"] floatValue]; so.cam.pitch = [q[@"pitch"] floatValue]; so.hour = [q[@"hour"] floatValue];
+    static const int RW[4] = {1920, 2560, 3840, 7680}, RH[4] = {1080, 1440, 2160, 4320}, SP[4] = {64, 256, 1024, 4096}; int ri = [q[@"res"] intValue]; if (ri >= 0 && ri < 4) so.w = RW[ri], so.h = RH[ri]; else { so.w = (int)view.drawableSize.width & ~1; so.h = (int)view.drawableSize.height & ~1; } so.spp = SP[std::clamp([q[@"spp"] intValue], 0, 3)];
+    so.sun = [q[@"sun"] floatValue]; so.sky = [q[@"sky"] floatValue]; so.lamp = [q[@"lamp"] floatValue]; so.exposure = [q[@"exp"] floatValue]; so.dof = [q[@"dof"] floatValue]; [view capture:false]; if (!pt) pt = std::make_unique<PathTracer>(); renderName = q[@"name"];
+    if (!pt->start(*eng, so)) { renderNote = [@"렌더를 시작하지 못했습니다: " stringByAppendingString:@(pt->err.c_str())]; return; } busy = true; showing = true; renderNote = @"씬을 준비하고 있습니다…"; }
+- (void)cancelRender { if (!busy) return; pt->cancel(); busy = false; showing = false; renderNote = @"렌더를 취소했습니다."; last = nowSec(); }
+- (BOOL)dismissRender { if (!showing || busy) return NO; showing = false; last = nowSec(); renderNote = nil; [side sync]; return YES; }
+- (void)renderTick:(id<CAMetalDrawable>)d { pt->step(); int ph = pt->phase; double t = nowSec();
+    if (ph == 4) { busy = false; showing = false; renderNote = [@"렌더 실패: " stringByAppendingString:@(pt->err.c_str())]; [side sync]; return; }
+    if (ph == 3 && busy) { busy = false; NSString* dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Pictures/FlyRender"]; [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]; NSDateFormatter* f = [NSDateFormatter new]; f.dateFormat = @"yyyy-MM-dd HH.mm.ss"; NSString* p = [dir stringByAppendingFormat:@"/%@ %@ %@.png", @(eng->world.name.c_str()), renderName, [f stringFromDate:NSDate.date]]; id<MTLTexture> o = pt->out; dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ savePNG(o, p.UTF8String); logf("씬 렌더 저장 %s", p.UTF8String); });
+        renderNote = [NSString stringWithFormat:@"완료 · %d×%d · %d샘플 · %.0f초\n%@\n화면을 클릭하면 돌아갑니다.", pt->o.w, pt->o.h, pt->o.spp, pt->tDone - pt->t0, p.stringByAbbreviatingWithTildeInPath]; [side sync]; }
+    else if (busy && t - hudT > .25) { hudT = t; float pr = pt->progress(); if (ph == 1) renderNote = @"씬을 준비하고 있습니다…"; else { double el = t - pt->tRender, left = pr > .01 ? el / pr * (1 - pr) : 0; renderNote = [NSString stringWithFormat:@"렌더 중 %.0f%% · 남은 시간 약 %d:%02d", pr * 100, (int)left / 60, (int)left % 60]; } [side sync]; }
+    hud.string = renderNote ?: @""; if (d) pt->present(d); }
 - (void)applicationDidFinishLaunching:(NSNotification*)n {
     if (O.world.empty()) { NSString* r = [[NSUserDefaults.standardUserDefaults arrayForKey:@"recent"] firstObject]; if (r && [NSFileManager.defaultManager fileExistsAtPath:r]) O.world = r.UTF8String; }
     if (O.world.empty()) { NSString* p = [self askFolder]; if (!p) { [NSApp terminate:nil]; return; } O.world = p.UTF8String; }
@@ -145,7 +158,8 @@ static void savePNG(id<MTLTexture> t, const std::string& f) { size_t w = t.width
     }
 }
 - (void)drawInMTKView:(MTKView*)v {
-    if (!eng) return; @autoreleasepool { double t = nowSec(), dt = std::min(.1, t - last), real = t - last; last = t; [self move:dt]; if (O.bench) [self bench:real]; double tm = nowSec(); id<CAMetalDrawable> d = view.currentDrawable; double td = nowSec(); if (O.bench && benchPhase > 1 && real > .03 && getenv("WF_DEBUG")) logf("끊김 %.0f ms: 콜백간 유휴 %.1f, 직전 렌더 CPU %.1f, 세마포어 %.1f, 이번 드로어블 대기 %.1f, GPU %.1f, 대기열 %d", real * 1000, (tm - lastEnd) * 1000, eng->stats.cpuMs, eng->stats.waitMs, (td - tm) * 1000, eng->lastGpuMs.load(), eng->wantCount); if (!d) return; int before = eng->built; eng->render(d.texture, d, cam, t);
+    if (!eng) return; if (showing && pt) { @autoreleasepool { [self renderTick:view.currentDrawable]; } return; }
+    @autoreleasepool { double t = nowSec(), dt = std::min(.1, t - last), real = t - last; last = t; [self move:dt]; if (O.bench) [self bench:real]; double tm = nowSec(); id<CAMetalDrawable> d = view.currentDrawable; double td = nowSec(); if (O.bench && benchPhase > 1 && real > .03 && getenv("WF_DEBUG")) logf("끊김 %.0f ms: 콜백간 유휴 %.1f, 직전 렌더 CPU %.1f, 세마포어 %.1f, 이번 드로어블 대기 %.1f, GPU %.1f, 대기열 %d", real * 1000, (tm - lastEnd) * 1000, eng->stats.cpuMs, eng->stats.waitMs, (td - tm) * 1000, eng->lastGpuMs.load(), eng->wantCount); if (!d) return; int before = eng->built; eng->render(d.texture, d, cam, t);
         if (!loggedFirst && before > 0 && eng->stats.quads) { loggedFirst = true; logf("첫 지형 표시 (프로세스 시작 기준)"); }
         if (!loggedAll && before == (int)eng->numRegions() && eng->idle()) { loggedAll = true; logf("전체 로딩 완료: 지역 %d개 (캐시 %d), 압축 해제 %.1f GB, 읽은 청크 %llu, 손상 %llu, 블록 상태 %d종, 메모리 %.2f GB", before, eng->fromCache.load(), gInflated / 1e9, gChunksRead.load(), gBadChunks.load(), gNumStates.load(), footprint() / 1e9); for (auto& u : unknownBlocks()) logf("  모델 없음(돌로 대체): %s", u.c_str()); }
         if (eng->fullMode && eng->tFull > 0 && !loggedFull) { loggedFull = true; logf("렌더러 모드 적재 완료: %d타일, 시작 후 %.1f초, GPU 메시 %.2f GB, 전체 메모리 %.2f GB", eng->preTotal, eng->tFull - eng->tLoadStart, eng->gpuUsed() / 1e9, footprint() / 1e9); }
@@ -153,7 +167,7 @@ static void savePNG(id<MTLTexture> t, const std::string& f) { size_t w = t.width
 }
 - (void)windowDidResignKey:(NSNotification*)n { [view capture:false]; }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)a { return YES; }
-- (void)applicationWillTerminate:(NSNotification*)n { if (view) view.paused = YES; eng.reset(); }
+- (void)applicationWillTerminate:(NSNotification*)n { if (view) view.paused = YES; pt.reset(); eng.reset(); }
 @end
 
 // 블록 단위 메시 전체 크기 추정: 본 지도의 타일을 고르게 표본으로 만든다
@@ -177,9 +191,13 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         rlimit rl; getrlimit(RLIMIT_NOFILE, &rl); rl.rlim_cur = std::min<rlim_t>(rl.rlim_max, 10240); setrlimit(RLIMIT_NOFILE, &rl);
         for (int i = 1; i < argc; i++) { std::string a = argv[i]; auto v = [&] { return std::string(i + 1 < argc ? argv[++i] : ""); };
-            if (a == "--render-mode") O.fullMode = true; else if (a == "--no-shader") O.noFx = true; else if (a == "--time") O.hour = atof(v().c_str()); else if (a == "--no-clouds") O.noCloud = true; else if (a == "--no-mist") O.noMist = true; else if (a == "--void") O.voidMode = v() == "sea" ? 1 : 2; else if (a == "--swap") O.swap = v(); else if (a == "--scan") O.scan = true; else if (a == "--dim") O.dim = v(); else if (a == "--jar") O.jar = v(); else if (a == "--shot") O.shot = v(); else if (a == "--bench") O.bench = true; else if (a == "--no-cache") O.noCache = true; else if (a == "--player") O.player = true; else if (a == "--all") O.all = true; else if (a == "--fullscreen") O.full = true; else if (a == "--threads") O.threads = atoi(v().c_str()); else if (a == "--quality") O.quality = atof(v().c_str()); else if (a == "--msaa") O.samples = std::max(1, atoi(v().c_str()));
+            if (a == "--render-mode") O.fullMode = true; else if (a == "--no-shader") O.noFx = true; else if (a == "--time") O.hour = atof(v().c_str()); else if (a == "--no-clouds") O.noCloud = true; else if (a == "--pt") O.pt = v(); else if (a == "--spp") O.spp = atoi(v().c_str()); else if (a == "--lamp") O.lamp = atof(v().c_str()); else if (a == "--dof") O.dof = atof(v().c_str()); else if (a == "--exposure") O.expo = atof(v().c_str()); else if (a == "--no-mist") O.noMist = true; else if (a == "--void") O.voidMode = v() == "sea" ? 1 : 2; else if (a == "--swap") O.swap = v(); else if (a == "--scan") O.scan = true; else if (a == "--dim") O.dim = v(); else if (a == "--jar") O.jar = v(); else if (a == "--shot") O.shot = v(); else if (a == "--bench") O.bench = true; else if (a == "--no-cache") O.noCache = true; else if (a == "--player") O.player = true; else if (a == "--all") O.all = true; else if (a == "--fullscreen") O.full = true; else if (a == "--threads") O.threads = atoi(v().c_str()); else if (a == "--quality") O.quality = atof(v().c_str()); else if (a == "--msaa") O.samples = std::max(1, atoi(v().c_str()));
             else if (a == "--pos") { O.pos = sscanf(v().c_str(), "%lf,%lf,%lf,%f,%f", &O.cam.x, &O.cam.y, &O.cam.z, &O.cam.yaw, &O.cam.pitch) >= 3; } else if (a == "--size") sscanf(v().c_str(), "%dx%d", &O.w, &O.h);
             else if (a == "--help") { puts("FlyRender [월드 폴더] [--player] [--pos x,y,z,yaw,pitch] [--dim overworld|nether|end] [--jar 파일] [--quality 5] [--msaa 4]\n         [--fullscreen] [--size WxH] [--shot out.png] [--bench] [--no-cache] [--render-mode] [--no-shader] [--time 0~24] [--no-clouds] [--void sea|land] [--threads N]"); return 0; } else if (a[0] != '-') O.world = a; }
+        if (!O.pt.empty()) { id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); Engine e; e.noCache = O.noCache; WorldInfo w; std::string err; if (!openWorld(O.world, O.dim, w, err) || !e.init(dev, O.jar, err)) { logf("오류: %s", err.c_str()); return 1; } e.voidMode = O.voidMode; e.clouds = !O.noCloud; e.load(std::move(w));
+            PathTracer pt; SceneOpt so; so.cam = O.pos ? O.cam : O.player ? playerCam(e.world) : e.overview((float)O.w / O.h); so.hour = O.hour; so.w = O.w; so.h = O.h; so.spp = O.spp; so.lamp = O.lamp; so.dof = O.dof; so.exposure = O.expo; if (!pt.start(e, so)) { logf("오류: %s", pt.err.c_str()); return 1; }
+            while (pt.phase == 1 || pt.phase == 2) { @autoreleasepool { pt.step(); } usleep(1000); } if (pt.phase != 3) { logf("오류: %s", pt.err.c_str()); return 1; } savePNG(pt.out, O.pt);
+            logf("씬 렌더 %dx%d %d샘플 | 칸 %d블록, 묶음 %zu개, 광원 %zu개 | 복셀 준비 %.1fs, 배경+준비 %.1fs, 추적 %.1fs (%.1fM 샘플/초) | 메모리 %.2f GB", so.w, so.h, so.spp, pt.scale, pt.nBricks, pt.nLights, pt.tBuilt - pt.t0, pt.tRender - pt.t0, pt.tDone - pt.tRender, (double)so.w * so.h * so.spp / 1e6 / (pt.tDone - pt.tRender), footprint() / 1e9); return 0; }
         if (O.scan) return scan();
         if (!O.shot.empty()) return shot();
         NSApplication* app = NSApplication.sharedApplication; app.activationPolicy = NSApplicationActivationPolicyRegular; static App* del; del = [App new]; app.delegate = del; [app run];
