@@ -10,6 +10,7 @@
 using Microsoft::WRL::ComPtr;
 
 class EngineD3D : public EngineCore {
+    friend class PathTracerD3D;
 public:
     bool trace = false; ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx; std::string adapterName;
     bool init(bool warp, const std::string& jar, std::string& err);
