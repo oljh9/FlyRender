@@ -59,6 +59,9 @@ void EngineD3D::drawOne(u32 rec, u32 quads, int& slab) { int s = (int)(recBuf[re
 void EngineD3D::draw(const std::vector<Cmd>& v, int& slab) { for (auto& c : v) drawOne(c.rec, c.quads, slab); }
 void EngineD3D::render(ID3D11Texture2D* target, const Camera& cam, double time, bool wait) {
     double t0 = nowSec(); frame++; D3D11_TEXTURE2D_DESC td; target->GetDesc(&td); int W = td.Width, H = td.Height; sync(wait);
+    int qi = frame & 3; if (!qDis[qi]) { D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT, 0}; dev->CreateQuery(&q, &qDis[qi]); q.Query = D3D11_QUERY_TIMESTAMP; dev->CreateQuery(&q, &qA[qi]); dev->CreateQuery(&q, &qB[qi]); }
+    else { D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj; UINT64 a = 0, b = 0; if (ctx->GetData(qDis[qi].Get(), &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && ctx->GetData(qA[qi].Get(), &a, 8, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && ctx->GetData(qB[qi].Get(), &b, 8, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && !dj.Disjoint && dj.Frequency && b > a) { float g = (float)((double)(b - a) / dj.Frequency * 1000); lastGpuMs = g; gpuAvg = gpuAvg + (g - gpuAvg) * .15f; if (recordGpu) { std::lock_guard l(gpuM); gpuTimes.push_back(g); } } }
+    if (qDis[qi]) { ctx->Begin(qDis[qi].Get()); ctx->End(qA[qi].Get()); }
     if (!msColor || msW != W || msH != H) { msW = W; msH = H; D3D11_TEXTURE2D_DESC t{}; t.Width = W; t.Height = H; t.MipLevels = 1; t.ArraySize = 1; t.Format = td.Format; t.SampleDesc.Count = samples; t.BindFlags = D3D11_BIND_RENDER_TARGET; dev->CreateTexture2D(&t, nullptr, msColor.ReleaseAndGetAddressOf()); dev->CreateRenderTargetView(msColor.Get(), nullptr, msRtv.ReleaseAndGetAddressOf());
         t.Format = DXGI_FORMAT_D32_FLOAT; t.BindFlags = D3D11_BIND_DEPTH_STENCIL; dev->CreateTexture2D(&t, nullptr, msDepth.ReleaseAndGetAddressOf()); dev->CreateDepthStencilView(msDepth.Get(), nullptr, msDsv.ReleaseAndGetAddressOf()); }
     bool c0 = clouds, m0 = mist; int v0 = voidMode; clouds = false; mist = false; voidMode = 0;  // 아직 옮기지 않은 효과
@@ -80,14 +83,20 @@ void EngineD3D::render(ID3D11Texture2D* target, const Camera& cam, double time, 
     ctx->OMSetDepthStencilState(dsRead.Get(), 0); ctx->IASetInputLayout(nullptr); ctx->VSSetShader(vSky[x].Get(), nullptr, 0); ctx->PSSetShader(pSky[x].Get(), nullptr, 0); ctx->Draw(3, 0);
     ctx->IASetInputLayout(layout.Get()); ctx->OMSetBlendState(blAlpha.Get(), bf, ~0u); int cur = -1; for (auto& c : ct) { if (cur != (int)c.model) { cur = c.model; ctx->VSSetShader((c.model ? vModel[x] : vCube[x]).Get(), nullptr, 0); ctx->PSSetShader((c.model ? pTModel[x] : pTrans[x]).Get(), nullptr, 0); } drawOne(c.rec, c.quads, slab); }
     ctx->OMSetRenderTargets(0, nullptr, nullptr); if (samples > 1) ctx->ResolveSubresource(target, 0, msColor.Get(), 0, td.Format); else ctx->CopyResource(target, msColor.Get());
-    framesDone = frame; float ms = (float)((nowSec() - t0) * 1000); stats.cpuMs = ms; if (wait) ctx->Flush();
+    if (qDis[qi]) { ctx->End(qB[qi].Get()); ctx->End(qDis[qi].Get()); } framesDone = frame; float ms = (float)((nowSec() - t0) * 1000); stats.cpuMs = ms; if (wait) ctx->Flush();
 }
-static u32 crcTab[256]; static u32 crc(const u8* p, size_t n, u32 c = 0) { if (!crcTab[1]) for (u32 i = 0; i < 256; i++) { u32 v = i; for (int k = 0; k < 8; k++) v = v & 1 ? 0xedb88320u ^ (v >> 1) : v >> 1; crcTab[i] = v; } c = ~c; for (size_t i = 0; i < n; i++) c = crcTab[(c ^ p[i]) & 255] ^ (c >> 8); return ~c; }
+bool EngineD3D::photo(const Camera& cam, double time, int w, int h, const std::string& path, std::string& err) {
+    D3D11_TEXTURE2D_DESC t{}; t.Width = w; t.Height = h; t.MipLevels = 1; t.ArraySize = 1; t.Format = DXGI_FORMAT_R8G8B8A8_UNORM; t.SampleDesc.Count = 1; t.BindFlags = D3D11_BIND_RENDER_TARGET; ComPtr<ID3D11Texture2D> target, staging; CHECK(dev->CreateTexture2D(&t, nullptr, &target), "photo target");
+    t.BindFlags = 0; t.Usage = D3D11_USAGE_STAGING; t.CPUAccessFlags = D3D11_CPU_ACCESS_READ; CHECK(dev->CreateTexture2D(&t, nullptr, &staging), "photo readback"); bool aq = autoQ; autoQ = false; render(target.Get(), cam, time, false); autoQ = aq;
+    ctx->CopyResource(staging.Get(), target.Get()); D3D11_MAPPED_SUBRESOURCE m; CHECK(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m), "photo map"); std::vector<u8> px((size_t)w * h * 4); for (int y = 0; y < h; y++) memcpy(&px[(size_t)y * w * 4], (u8*)m.pData + (size_t)y * m.RowPitch, (size_t)w * 4); ctx->Unmap(staging.Get(), 0); for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
+    if (!savePNG(path, w, h, px.data())) { err = "could not write " + path; return false; } return true;
+}
+#include <wincodec.h>
+// WIC로 압축된 PNG를 쓴다
 bool savePNG(const std::string& path, int w, int h, const u8* rgba) {
-    std::vector<u8> raw; raw.reserve((size_t)(w * 4 + 1) * h); for (int y = 0; y < h; y++) { raw.push_back(0); raw.insert(raw.end(), rgba + (size_t)y * w * 4, rgba + (size_t)(y + 1) * w * 4); } for (size_t i = 4; i < raw.size(); i += 4) if ((i - 1) % (w * 4 + 1) == 3) {}  
-    std::vector<u8> z = {0x78, 0x01}; u32 a = 1, b = 0; for (size_t i = 0; i < raw.size();) { size_t n = std::min<size_t>(65535, raw.size() - i); z.push_back(i + n == raw.size()); z.push_back(n & 255); z.push_back(n >> 8); z.push_back(~n & 255); z.push_back((~n >> 8) & 255); z.insert(z.end(), raw.begin() + i, raw.begin() + i + n); i += n; }
-    for (size_t i = 0; i < raw.size(); i++) { a = (a + raw[i]) % 65521; b = (b + a) % 65521; } u32 ad = b << 16 | a; for (int k = 3; k >= 0; k--) z.push_back(ad >> (k * 8) & 255);
-    std::vector<u8> out = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}; auto be = [&](u32 v) { for (int k = 3; k >= 0; k--) out.push_back(v >> (k * 8) & 255); }; auto chunk = [&](const char* t, const u8* d, size_t n) { be((u32)n); size_t s = out.size(); out.insert(out.end(), t, t + 4); out.insert(out.end(), d, d + n); be(crc(&out[s], n + 4)); };
-    u8 ih[13] = {(u8)(w >> 24), (u8)(w >> 16), (u8)(w >> 8), (u8)w, (u8)(h >> 24), (u8)(h >> 16), (u8)(h >> 8), (u8)h, 8, 6, 0, 0, 0}; chunk("IHDR", ih, 13); chunk("IDAT", z.data(), z.size()); chunk("IEND", nullptr, 0);
-    PFile f; if (!f.create(path)) return false; bool ok = f.write(out.data(), out.size()); f.close(); return ok;
+    HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED); ComPtr<IWICImagingFactory> f; bool ok = false;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f)))) { ComPtr<IWICStream> st; ComPtr<IWICBitmapEncoder> enc; ComPtr<IWICBitmapFrameEncode> fr; std::wstring wp(path.size() + 1, 0); wp.resize(MultiByteToWideChar(CP_UTF8, 0, path.c_str(), (int)path.size(), wp.data(), (int)wp.size()));
+        std::vector<u8> bgra((size_t)w * h * 4); for (size_t i = 0; i < bgra.size(); i += 4) { bgra[i] = rgba[i + 2]; bgra[i + 1] = rgba[i + 1]; bgra[i + 2] = rgba[i]; bgra[i + 3] = 255; } WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+        ok = SUCCEEDED(f->CreateStream(&st)) && SUCCEEDED(st->InitializeFromFilename(wp.c_str(), GENERIC_WRITE)) && SUCCEEDED(f->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) && SUCCEEDED(enc->Initialize(st.Get(), WICBitmapEncoderNoCache)) && SUCCEEDED(enc->CreateNewFrame(&fr, nullptr)) && SUCCEEDED(fr->Initialize(nullptr)) && SUCCEEDED(fr->SetSize(w, h)) && SUCCEEDED(fr->SetPixelFormat(&fmt)) && SUCCEEDED(fr->WritePixels(h, w * 4, (UINT)bgra.size(), bgra.data())) && SUCCEEDED(fr->Commit()) && SUCCEEDED(enc->Commit()); }
+    if (SUCCEEDED(co)) CoUninitialize(); return ok;
 }
