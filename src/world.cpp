@@ -1,22 +1,15 @@
 // 월드 폴더, .mca, NBT 읽기 (모든 파일은 O_RDONLY로만 연다)
 #include "core.hpp"
 #include <algorithm>
-#include <compression.h>
-#include <cstdarg>
+#include "plat.hpp"
 #include <cstdio>
-#include <dirent.h>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <time.h>
-#include <unistd.h>
-#include <dispatch/dispatch.h>
+#include <cstdlib>
+#ifdef __APPLE__
+#include <compression.h>
 #include <zlib.h>
+#endif
 
 std::atomic<u64> gInflated{0}, gBadChunks{0}, gChunksRead{0};
-double nowSec() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9; }
-static double gT0 = nowSec();
-double sinceStart() { return nowSec() - gT0; }
-void logf(const char* fmt, ...) { char b[2048]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a); fprintf(stderr, "[%7.3fs] %s\n", sinceStart(), b); }
 
 namespace {
 struct Rd {  // 경계 검사를 하는 NBT 커서
@@ -142,28 +135,28 @@ bool lz4Java(const u8* p, size_t n, std::vector<u8>& out, size_t& len) {  // lz4
         if (!ol) break; if (cl > n) return false;
         if (out.size() < len + ol) out.resize((len + ol) * 2);
         if (method == 0x10) { if (cl != ol) return false; memcpy(&out[len], p, ol); }
-        else if (compression_decode_buffer(&out[len], ol, p, cl, nullptr, COMPRESSION_LZ4_RAW) != ol) return false;
+        else if (!lz4Raw(p, cl, &out[len], ol)) return false;
         len += ol; p += cl; n -= cl;
     }
     return len > 0;
 }
 bool inflateAny(int type, const u8* p, size_t n, std::vector<u8>& out, size_t& len) {
     if (out.size() < (1 << 20)) out.resize(1 << 20);
-    if (type == 2) {
+    if (type == 3) { if (out.size() < n) out.resize(n); memcpy(out.data(), p, n); len = n; return true; }
+    if (type == 4) return lz4Java(p, n, out, len);
+#ifdef __APPLE__
+    static const bool own = getenv("FR_OWN_INFLATE") != nullptr;  // 다른 운영체제에서 쓰는 직접 만든 해제기를 시험할 때
+    if (type == 2 && !own) {
         if (n < 6) return false; static thread_local std::vector<u8> tmp(compression_decode_scratch_buffer_size(COMPRESSION_ZLIB));
         for (;;) { size_t g = compression_decode_buffer(out.data(), out.size(), p + 2, n - 2, tmp.data(), COMPRESSION_ZLIB);
             if (g == 0) return false; if (g < out.size()) { len = g; return true; } if (out.size() > (256u << 20)) return false; out.resize(out.size() * 2); }
     }
-    if (type == 3) { if (out.size() < n) out.resize(n); memcpy(out.data(), p, n); len = n; return true; }
-    if (type == 4) return lz4Java(p, n, out, len);
-    if (type == 1) { z_stream z{}; if (inflateInit2(&z, 47) != Z_OK) return false; z.next_in = (Bytef*)p; z.avail_in = (uInt)n; len = 0; int rc;
-        do { if (len == out.size()) out.resize(out.size() * 2); z.next_out = &out[len]; z.avail_out = (uInt)(out.size() - len); size_t before = z.avail_out; rc = inflate(&z, Z_NO_FLUSH); len += before - z.avail_out; } while (rc == Z_OK);
-        inflateEnd(&z); return rc == Z_STREAM_END; }
+#endif
+    if (type == 2) return inflateZlib(p, n, out, len);
+    if (type == 1) return inflateGzip(p, n, out, len);
     return false;
 }
-bool slurp(const std::string& f, std::vector<u8>& o) { int fd = open(f.c_str(), O_RDONLY); if (fd < 0) return false; struct stat st; fstat(fd, &st); o.resize(st.st_size); ssize_t n = read(fd, o.data(), o.size()); close(fd); return n == (ssize_t)o.size(); }
-bool isDir(const std::string& p) { struct stat st; return !stat(p.c_str(), &st) && S_ISDIR(st.st_mode); }
-bool hasMca(const std::string& p) { DIR* d = opendir(p.c_str()); if (!d) return false; bool ok = false; while (auto* e = readdir(d)) { size_t n = strlen(e->d_name); if (n > 4 && !strcmp(e->d_name + n - 4, ".mca")) { ok = true; break; } } closedir(d); return ok; }
+bool hasMca(const std::string& p) { for (auto& f : listDir(p)) if (f.size() > 4 && !f.compare(f.size() - 4, 4, ".mca")) return true; return false; }
 }  // namespace
 
 bool readChunk(Region& r, int idx, const u8* fd, size_t fs, Arena& a, Chunk& out, Scratch& s) {
@@ -172,11 +165,11 @@ bool readChunk(Region& r, int idx, const u8* fd, size_t fs, Arena& a, Chunk& out
     const u8* p; size_t avail;
     if (fd) { if (off + 5 > fs) { gBadChunks++; return false; } p = fd + off; avail = fs - off; }
     else {
-        std::call_once(r.fdOnce, [&] { r.fd = open(r.path.c_str(), O_RDONLY); });
-        size_t want = std::max<size_t>(1, l[3]) * 4096; s.file.resize(std::max(s.file.size(), want)); ssize_t g = pread(r.fd, s.file.data(), want, off);
+        std::call_once(r.fdOnce, [&] { r.file.open(r.path); });
+        size_t want = std::max<size_t>(1, l[3]) * 4096; s.file.resize(std::max(s.file.size(), want)); int64_t g = r.file.read(s.file.data(), want, off);
         if (g < 5) { gBadChunks++; return false; } p = s.file.data(); avail = g;
         u32 len; memcpy(&len, p, 4); len = __builtin_bswap32(len);
-        if (len + 4 > avail && len < (64u << 20)) { s.file.resize(len + 4); g = pread(r.fd, s.file.data(), len + 4, off); p = s.file.data(); avail = std::max<ssize_t>(0, g); }
+        if (len + 4 > avail && len < (64u << 20)) { s.file.resize(len + 4); g = r.file.read(s.file.data(), len + 4, off); p = s.file.data(); avail = std::max<int64_t>(0, g); }
     }
     u32 len; memcpy(&len, p, 4); len = __builtin_bswap32(len); int type = p[4]; size_t n = 0; bool ok = false; std::vector<u8> ext;
     if (type & 128) {  // 큰 청크는 c.X.Z.mcc 파일에 따로 저장된다
@@ -199,7 +192,7 @@ std::shared_ptr<ChunkCache::Entry> ChunkCache::get(WorldInfo& w, int cx, int cz,
 }
 
 bool openWorld(const std::string& in, const std::string& dim, WorldInfo& w, std::string& err) {
-    std::string root = in; while (root.size() > 1 && root.back() == '/') root.pop_back();
+    std::string root = normPath(in);
     if (root.size() > 9 && root.substr(root.size() - 9) == "level.dat") root = root.substr(0, root.rfind('/'));
     std::vector<std::string> c;
     if (dim == "nether") c = {root + "/dimensions/minecraft/the_nether/region", root + "/DIM-1/region"};
@@ -208,12 +201,10 @@ bool openWorld(const std::string& in, const std::string& dim, WorldInfo& w, std:
     for (auto& d : c) if (isDir(d) && hasMca(d)) { w.regionDir = d; break; }
     if (w.regionDir.empty()) { err = std::string(TR("No region files (.mca) were found in this folder:\n", "이 폴더에서 지역 파일(.mca)을 찾지 못했습니다:\n")) + root; return false; }
     w.dim = dim; w.root = root; w.name = root.substr(root.rfind('/') + 1);
-    DIR* d = opendir(w.regionDir.c_str());
-    while (auto* e = readdir(d)) { int x, z, n = 0; if (sscanf(e->d_name, "r.%d.%d.mca%n", &x, &z, &n) == 2 && n && !e->d_name[n]) { auto r = std::make_unique<Region>(); r->rx = x; r->rz = z; r->path = w.regionDir + "/" + e->d_name; w.regions.push_back(std::move(r)); } }
-    closedir(d);
-    dispatch_apply(w.regions.size(), DISPATCH_APPLY_AUTO, ^(size_t i) {
-        Region& r = *w.regions[i]; memset(r.loc, 0, 4096); int fd = open(r.path.c_str(), O_RDONLY); if (fd < 0) return; struct stat st; fstat(fd, &st);
-        r.size = st.st_size; r.mtimeNs = st.st_mtimespec.tv_sec * 1000000000ll + st.st_mtimespec.tv_nsec; if (pread(fd, r.loc, 4096, 0) != 4096) memset(r.loc, 0, 4096); close(fd);
+    for (auto& f : listDir(w.regionDir)) { int x, z, n = 0; if (sscanf(f.c_str(), "r.%d.%d.mca%n", &x, &z, &n) == 2 && n && !f[n]) { auto r = std::make_unique<Region>(); r->rx = x; r->rz = z; r->path = w.regionDir + "/" + f; w.regions.push_back(std::move(r)); } }
+    parallelFor(w.regions.size(), [&](size_t i) {
+        Region& r = *w.regions[i]; memset(r.loc, 0, 4096); PFile f; if (!fileStat(r.path, r.size, r.mtimeNs) || !f.open(r.path)) return;
+        if (f.read(r.loc, 4096, 0) != 4096) memset(r.loc, 0, 4096); f.close();
         for (int k = 0; k < 1024; k++) r.count += r.has(k); });
     std::erase_if(w.regions, [](auto& r) { return r->count == 0; });
     for (auto& r : w.regions) { w.map[WorldInfo::key(r->rx, r->rz)] = r.get(); w.chunks += r->count; }
@@ -230,8 +221,8 @@ bool openWorld(const std::string& in, const std::string& dim, WorldInfo& w, std:
             if (t == 3 && (k == "SpawnX" || k == "SpawnY" || k == "SpawnZ")) { w.spawn[k[5] - 'X'] = r.i(); w.hasSpawn = true; return true; }
             if (k == "spawn" && t == 10) { r.compound([&](int t, std::string_view k) { if (k == "pos" && t == 11) { int n = r.i(); for (int i = 0; i < n; i++) { int v = r.i(); if (i < 3) w.spawn[i] = v; } w.hasSpawn = true; return true; } return false; }); return true; }
             return false; }); return true; }); });
-    std::string best; time_t bt = 0;
-    for (const char* sub : {"/players/data", "/playerdata", "/players"}) if (DIR* d = opendir((root + sub).c_str())) { while (auto* e = readdir(d)) { std::string f = root + sub + "/" + e->d_name; struct stat st; if (f.size() > 4 && f.substr(f.size() - 4) == ".dat" && !stat(f.c_str(), &st) && st.st_mtime > bt) best = f, bt = st.st_mtime; } closedir(d); }
+    std::string best; int64_t bt = INT64_MIN;
+    for (const char* sub : {"/players/data", "/playerdata", "/players"}) for (auto& n : listDir(root + sub)) { std::string f = root + sub + "/" + n; u64 sz; int64_t mt; if (f.size() > 4 && f.substr(f.size() - 4) == ".dat" && fileStat(f, sz, mt) && mt > bt) best = f, bt = mt; }
     if (!best.empty()) nbtFile(best, [&](Rd& r) { r.compound(playerTag(r)); });
     return true;
 }

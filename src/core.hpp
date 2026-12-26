@@ -99,8 +99,16 @@ struct Section {
 struct Chunk { int minSec = 0, nSec = 0; Section* sec = nullptr;
     const Section* section(int y) const { int i = y - minSec; return i >= 0 && i < nSec ? sec + i : nullptr; } };
 
+struct PFile {  // 읽기 전용 파일(위치를 지정해 여러 스레드에서 읽는다). create는 캐시 파일을 쓸 때만
+#ifdef _WIN32
+    void* h = nullptr; bool ok() const { return h != nullptr; }
+#else
+    int fd = -1; bool ok() const { return fd >= 0; }
+#endif
+    bool open(const std::string& path, bool noCache = false); bool create(const std::string& path); void close(); int64_t read(void* dst, size_t n, u64 off) const; bool write(const void* p, size_t n);
+};
 struct Region {
-    int rx, rz; std::string path; int fd = -1; std::once_flag fdOnce;
+    int rx, rz; std::string path; PFile file; std::once_flag fdOnce;
     u64 size = 0; int64_t mtimeNs = 0;
     u8 loc[4096]; int count = 0;
     bool has(int i) const { const u8* p = loc + i * 4; return p[0] | p[1] | p[2] | p[3]; }

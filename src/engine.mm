@@ -55,7 +55,7 @@ void Engine::load(WorldInfo&& w) {
 void Engine::stop() { { std::lock_guard g(qm); quit = true; } cv.notify_all(); for (auto& t : threads) t.join(); threads.clear(); for (int i = 0; i < 3; i++) dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER); for (int i = 0; i < 3; i++) dispatch_semaphore_signal(sem); }
 
 void Engine::unload() {
-    voidReady = 0; mistBuilt = -1; mistTex = nil; voidTex = nil; voidIdx = nil;     stop(); for (auto& r : regions) { if (r->cacheFd >= 0) close(r->cacheFd); if (r->src->fd >= 0) close(r->src->fd); }
+    voidReady = 0; mistBuilt = -1; mistTex = nil; voidTex = nil; voidIdx = nil;     stop(); for (auto& r : regions) { if (r->cacheFd >= 0) close(r->cacheFd); r->src->file.close(); }
     regions.clear(); live.clear(); trash.clear(); drawList.clear(); jobs.clear(); wantList.clear(); pre.clear(); prePos = 0; preC[0] = 1e18; preReady = 0; preTotal = 0; tFull = 0; allR.clear(); mainR.clear(); { std::lock_guard g(chunks.m); chunks.map.clear(); } heap.reset(); for (auto& c : casc) c = {};
     built = 0; fromCache = 0; inflight = 0; building = 0; wantCount = 0; tFirstRegion = 0; tAllRegions = 0; quit = false; world = WorldInfo();
 }

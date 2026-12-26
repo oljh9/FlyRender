@@ -1,17 +1,12 @@
 // 로컬 마인크래프트 설치본(jar)에서 블록 상태/모델/텍스처를 읽어 메모리에서만 사용한다.
-#import <Foundation/Foundation.h>
 #include "core.hpp"
+#include "plat.hpp"
 #include <algorithm>
 #include <array>
 #include <functional>
 #include <map>
 #include <set>
 #include <shared_mutex>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <zlib.h>
 
 BlockInfo* gBlocks; u8 gFlags[65536]; u8 gEmit[65536]; u8 gFull[65536]; ModelRef* gModelRefs; std::atomic<int> gNumStates{1};
 float gSrgbToLin[256];
@@ -21,9 +16,10 @@ static AssetSink S; static u64 gKey; static std::string gVer;
 struct Zip {
     const u8* d = nullptr; size_t n = 0; struct Ent { u32 off, csize, usize; u16 method; }; std::unordered_map<std::string, Ent> m;
     static u32 r32(const u8* p) { u32 v; memcpy(&v, p, 4); return v; } static u16 r16(const u8* p) { u16 v; memcpy(&v, p, 2); return v; }
+    std::vector<u8> data;
     bool open(const char* f) {
-        int fd = ::open(f, O_RDONLY); if (fd < 0) return false; struct stat st; fstat(fd, &st); n = st.st_size; d = (const u8*)mmap(nullptr, n, PROT_READ, MAP_PRIVATE, fd, 0); close(fd);
-        if (d == MAP_FAILED || n < 22) return false; size_t e = n - 22; while (e && r32(d + e) != 0x06054b50 && n - e < 70000) e--; if (r32(d + e) != 0x06054b50) return false;
+        m.clear(); if (!slurp(f, data)) return false; d = data.data(); n = data.size();
+        if (n < 22) return false; size_t e = n - 22; while (e && r32(d + e) != 0x06054b50 && n - e < 70000) e--; if (r32(d + e) != 0x06054b50) return false;
         int cnt = r16(d + e + 10); size_t p = r32(d + e + 16);
         for (int i = 0; i < cnt && p + 46 <= n && r32(d + p) == 0x02014b50; i++) { u16 nl = r16(d + p + 28); m[std::string((const char*)d + p + 46, nl)] = {r32(d + p + 42), r32(d + p + 20), r32(d + p + 24), r16(d + p + 10)}; p += 46 + nl + r16(d + p + 30) + r16(d + p + 32); }
         return true;
@@ -32,20 +28,44 @@ struct Zip {
         auto i = m.find(k); if (i == m.end()) return false; auto& e = i->second; if (e.off + 30ull > n) return false;
         size_t s = e.off + 30ull + r16(d + e.off + 26) + r16(d + e.off + 28); if (s + e.csize > n) return false; o.resize(e.usize);
         if (e.method == 0) { memcpy(o.data(), d + s, e.usize); return true; }
-        z_stream z{}; inflateInit2(&z, -15); z.next_in = (Bytef*)d + s; z.avail_in = e.csize; z.next_out = o.data(); z.avail_out = e.usize; int rc = inflate(&z, Z_FINISH); inflateEnd(&z); return rc == Z_STREAM_END;
+        size_t len = 0; if (!inflateRaw(d + s, e.csize, o, len) || len != e.usize) return false; o.resize(len); return true;
     }
     bool has(const std::string& k) const { return m.count(k); }
 };
 static Zip Z;
-static id json(const std::string& f) { std::vector<u8> b; if (!Z.get(f, b)) return nil; return [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:b.data() length:b.size()] options:0 error:nil]; }
-static NSDictionary* dict(id o) { return [o isKindOfClass:NSDictionary.class] ? o : nil; }
-static NSArray* arr(id o) { return [o isKindOfClass:NSArray.class] ? o : nil; }
-static std::string str(id o) {
-    if ([o isKindOfClass:NSString.class]) return [o UTF8String];
-    if ([o isKindOfClass:NSNumber.class]) { if (CFGetTypeID((__bridge CFTypeRef)o) == CFBooleanGetTypeID()) return [o boolValue] ? "true" : "false"; return [[o stringValue] UTF8String]; }
+// ---------------------------------------------------------------- JSON
+struct J {
+    enum T { NUL, BOOL, NUM, STR, ARR, OBJ } t = NUL; double n = 0; std::string s; std::vector<J> a; std::vector<std::pair<std::string, J>> o;
+    static const J& null() { static const J z; return z; }
+    explicit operator bool() const { return t != NUL; }
+    const J& operator[](const char* k) const { if (t == OBJ) for (auto& [key, v] : o) if (key == k) return v; return null(); }
+    const J& operator[](const std::string& k) const { return (*this)[k.c_str()]; }
+    const J& operator[](int i) const { return t == ARR && i >= 0 && (size_t)i < a.size() ? a[i] : null(); }
+    double num() const { return t == NUM ? n : t == BOOL ? n : t == STR ? atof(s.c_str()) : 0; }
+    float f() const { return (float)num(); } int i() const { return (int)num(); }
+    bool b() const { return t == STR ? (s == "true" || atoi(s.c_str()) != 0) : num() != 0; }
+};
+static const J& dict(const J& j) { return j.t == J::OBJ ? j : J::null(); }
+static const J& arr(const J& j) { return j.t == J::ARR ? j : J::null(); }
+struct JP { const char *p, *e;
+    void ws() { while (p < e && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) p++; }
+    std::string str() { std::string r; p++; while (p < e && *p != '"') { if (*p == '\\' && p + 1 < e) { p++; char c = *p++; if (c == 'n') r += '\n'; else if (c == 't') r += '\t'; else if (c == 'u' && p + 4 <= e) { unsigned u = (unsigned)strtoul(std::string(p, 4).c_str(), nullptr, 16); p += 4; if (u < 0x80) r += (char)u; else if (u < 0x800) { r += (char)(0xc0 | u >> 6); r += (char)(0x80 | (u & 63)); } else { r += (char)(0xe0 | u >> 12); r += (char)(0x80 | (u >> 6 & 63)); r += (char)(0x80 | (u & 63)); } } else r += c; } else r += *p++; } if (p < e) p++; return r; }
+    J val(int depth = 0) { J j; ws(); if (p >= e || depth > 64) return j; char c = *p;
+        if (c == '{') { j.t = J::OBJ; p++; for (;;) { ws(); if (p >= e) break; if (*p == '}') { p++; break; } if (*p == ',') { p++; continue; } if (*p != '"') { p = e; break; } std::string k = str(); ws(); if (p < e && *p == ':') p++; j.o.emplace_back(std::move(k), val(depth + 1)); } }
+        else if (c == '[') { j.t = J::ARR; p++; for (;;) { ws(); if (p >= e) break; if (*p == ']') { p++; break; } if (*p == ',') { p++; continue; } j.a.push_back(val(depth + 1)); } }
+        else if (c == '"') { j.t = J::STR; j.s = str(); }
+        else if (!strncmp(p, "true", std::min<size_t>(4, e - p))) { j.t = J::BOOL; j.n = 1; p += 4; } else if (!strncmp(p, "false", std::min<size_t>(5, e - p))) { j.t = J::BOOL; p += 5; } else if (!strncmp(p, "null", std::min<size_t>(4, e - p))) p += 4;
+        else { char* q; std::string num(p, std::min<size_t>(40, e - p)); j.n = strtod(num.c_str(), &q); if (q == num.c_str()) { p = e; return j; } j.t = J::NUM; p += q - num.c_str(); }
+        return j; }
+};
+static J parseJson(const std::vector<u8>& b) { JP p{(const char*)b.data(), (const char*)b.data() + b.size()}; return p.val(); }
+static std::string str(const J& o) {
+    if (o.t == J::STR) return o.s; if (o.t == J::BOOL) return o.n ? "true" : "false";
+    if (o.t == J::NUM) { if (o.n == (long long)o.n) return std::to_string((long long)o.n); char b[32]; snprintf(b, sizeof b, "%g", o.n); return b; }
     return "";
 }
 static std::string strip(std::string s) { return s.rfind("minecraft:", 0) == 0 ? s.substr(10) : s; }
+static J json(const std::string& f) { std::vector<u8> b; if (!Z.get(f, b)) return J(); return parseJson(b); }
 
 // ---------------------------------------------------------------- PNG
 struct Img { int w = 0, h = 0; std::vector<u8> px; };
@@ -53,7 +73,7 @@ static bool png(const std::vector<u8>& b, Img& im) {
     auto be = [&](size_t p) { return (u32)b[p] << 24 | b[p + 1] << 16 | b[p + 2] << 8 | b[p + 3]; };
     if (b.size() < 33) return false; im.w = be(16); im.h = be(20); int bd = b[24], ct = b[25]; if (b[28] || im.w <= 0 || im.h <= 0 || im.w > 4096 || im.h > 65536) return false;
     std::vector<u8> z, pal, tr; for (size_t p = 8; p + 12 <= b.size();) { u32 l = be(p); if (p + 12 + l > b.size()) break; const u8* d = &b[p] + 8; if (!memcmp(&b[p + 4], "IDAT", 4)) z.insert(z.end(), d, d + l); if (!memcmp(&b[p + 4], "PLTE", 4)) pal.assign(d, d + l); if (!memcmp(&b[p + 4], "tRNS", 4)) tr.assign(d, d + l); p += 12 + l; }
-    int ch = ct == 2 ? 3 : ct == 4 ? 2 : ct == 6 ? 4 : 1; int bpp = std::max(1, ch * bd / 8); size_t row = ((size_t)im.w * ch * bd + 7) / 8; std::vector<u8> r((row + 1) * im.h); uLongf n = r.size(); if (uncompress(r.data(), &n, z.data(), z.size()) != Z_OK || n != r.size()) return false;
+    int ch = ct == 2 ? 3 : ct == 4 ? 2 : ct == 6 ? 4 : 1; int bpp = std::max(1, ch * bd / 8); size_t row = ((size_t)im.w * ch * bd + 7) / 8; std::vector<u8> r((row + 1) * im.h); size_t n = 0; std::vector<u8> raw; if (!inflateZlib(z.data(), z.size(), raw, n) || n != r.size()) return false; memcpy(r.data(), raw.data(), n);
     im.px.resize((size_t)im.w * im.h * 4); std::vector<u8> zero(row);
     for (int y = 0; y < im.h; y++) {
         u8* c = &r[y * (row + 1) + 1]; const u8* up = y ? c - (row + 1) : zero.data(); int f = c[-1];
@@ -114,10 +134,10 @@ u32 tintRGB(u8 t, u8 b) { if (!t) return 0xffffff; if (t >= TINT_CONST) return g
 static Img cmap[3];
 static u32 cm(int i, float t, float d) { t = std::clamp(t, 0.f, 1.f); d = std::clamp(d, 0.f, 1.f) * t; if (cmap[i].w != 256) return 0x7fb238; int x = (1 - t) * 255, y = (1 - d) * 255; u8* p = &cmap[i].px[(y * 256 + x) * 4]; return p[0] << 16 | p[1] << 8 | p[2]; }
 static Biome makeBiome(const std::string& n) {
-    NSDictionary* j = dict(json("data/minecraft/worldgen/biome/" + strip(n) + ".json")); float t = j ? [j[@"temperature"] floatValue] : .8f, d = j ? [j[@"downfall"] floatValue] : .4f; NSDictionary* e = dict(j[@"effects"]);
-    auto col = [&](NSString* k, u32 def) { id v = e[k]; if (!v) return def; if ([v isKindOfClass:NSNumber.class]) return (u32)[v unsignedIntValue] & 0xffffff; std::string s = str(v); return s.size() > 1 && s[0] == '#' ? (u32)strtoul(s.c_str() + 1, nullptr, 16) & 0xffffff : def; };
-    Biome b; b.c[0] = 0xffffff; b.c[1] = col(@"grass_color", cm(0, t, d)); b.c[2] = col(@"foliage_color", cm(1, t, d)); b.c[3] = col(@"dry_foliage_color", cm(2, t, d)); b.c[4] = col(@"water_color", 0x3f76e4);
-    std::string m = str(e[@"grass_color_modifier"]); if (m == "swamp") b.c[1] = 0x6a7039; if (m == "dark_forest") b.c[1] = ((b.c[1] & 0xfefefe) + 0x28340a) >> 1; return b;
+    J jd = json("data/minecraft/worldgen/biome/" + strip(n) + ".json"); const J& j = dict(jd); float t = j ? j["temperature"].f() : .8f, d = j ? j["downfall"].f() : .4f; const J& e = dict(j["effects"]);
+    auto col = [&](const char* k, u32 def) { const J& v = e[k]; if (!v) return def; if (v.t == J::NUM) return (u32)(long long)v.n & 0xffffff; std::string s = str(v); return s.size() > 1 && s[0] == '#' ? (u32)strtoul(s.c_str() + 1, nullptr, 16) & 0xffffff : def; };
+    Biome b; b.c[0] = 0xffffff; b.c[1] = col("grass_color", cm(0, t, d)); b.c[2] = col("foliage_color", cm(1, t, d)); b.c[3] = col("dry_foliage_color", cm(2, t, d)); b.c[4] = col("water_color", 0x3f76e4);
+    std::string m = str(e["grass_color_modifier"]); if (m == "swamp") b.c[1] = 0x6a7039; if (m == "dark_forest") b.c[1] = ((b.c[1] & 0xfefefe) + 0x28340a) >> 1; return b;
 }
 static std::recursive_mutex gM;
 template <class F> static u32 cachedId(u64 h, std::unordered_map<u64, u32>& local, std::unordered_map<u64, u32>& global, std::shared_mutex& sm, F make) {
@@ -127,7 +147,7 @@ template <class F> static u32 cachedId(u64 h, std::unordered_map<u64, u32>& loca
     u32 id = make(); std::unique_lock u(sm); return local[h] = global[h] = id;
 }
 static u64 hashBytes(const u8* p, size_t n, u64 h) { h ^= n * 0x9E3779B97F4A7C15ull; while (n >= 8) { u64 v; memcpy(&v, p, 8); h = (h ^ v) * 0xff51afd7ed558ccdull; h ^= h >> 32; p += 8; n -= 8; } u64 v = 0; memcpy(&v, p, n); h = (h ^ v) * 0xc4ceb9fe1a85ec53ull; return h ^ h >> 29; }
-u8 internBiome(std::string_view n) { static std::unordered_map<u64, u32> g; static std::shared_mutex sm; static thread_local std::unordered_map<u64, u32> l; return cachedId(hashBytes((const u8*)n.data(), n.size(), 7), l, g, sm, [&]() -> u32 { @autoreleasepool { int i = gNB; if (i >= 255) return 0; gBiomes[i] = makeBiome(std::string(n)); gNB = i + 1; return i; } }); }
+u8 internBiome(std::string_view n) { static std::unordered_map<u64, u32> g; static std::shared_mutex sm; static thread_local std::unordered_map<u64, u32> l; return cachedId(hashBytes((const u8*)n.data(), n.size(), 7), l, g, sm, [&]() -> u32 { int i = gNB; if (i >= 255) return 0; gBiomes[i] = makeBiome(std::string(n)); gNB = i + 1; return i; }); }
 u16 internMaterial(u16 t, u16 ov, u32 c, u32 oc, u32 fl) {
     static std::unordered_map<u64, u32> g; static std::shared_mutex sm; static thread_local std::unordered_map<u64, u32> l; GpuMaterial m{t, ov, c, oc, fl}; static int n = 1;
     return cachedId(hashBytes((u8*)&m, sizeof m, 3), l, g, sm, [&]() -> u32 { if (n > 65535) return 0; S.materials[n] = m; return n++; });
@@ -139,12 +159,12 @@ void lodColor(const LodColor& c, u8 b, float o[3]) { if (!c.tint) { memcpy(o, c.
 using Props = std::map<std::string, std::string>;
 struct V3 { float x, y, z; };
 struct BQ { V3 p[4]; float uv[4][2]; std::string tex; int cull = 6, tint = -1, dir = 1, shade = -1; bool full = false; };
-struct Model { std::map<std::string, std::string> tex; NSArray* elems = nil; };
+struct Model { std::map<std::string, std::string> tex; std::shared_ptr<J> elems; };
 static std::unordered_map<std::string, Model> gModels;
 static Model& model(const std::string& n0, int depth = 0) {
-    std::string n = strip(n0); auto i = gModels.find(n); if (i != gModels.end()) return i->second; Model m; NSDictionary* j = dict(json("assets/minecraft/models/" + n + ".json"));
-    if (j) { std::string par = str(j[@"parent"]); if (!par.empty() && depth < 16) m = model(par, depth + 1);
-        for (NSString* k in dict(j[@"textures"])) { id v = j[@"textures"][k]; if (dict(v)) v = v[@"sprite"]; m.tex[k.UTF8String] = str(v); } if (arr(j[@"elements"])) m.elems = j[@"elements"]; }
+    std::string n = strip(n0); auto i = gModels.find(n); if (i != gModels.end()) return i->second; Model m; J jd = json("assets/minecraft/models/" + n + ".json"); const J& j = dict(jd);
+    if (j) { std::string par = str(j["parent"]); if (!par.empty() && depth < 16) m = model(par, depth + 1);
+        for (auto& [k, v] : dict(j["textures"]).o) m.tex[k] = str(dict(v) ? v["sprite"] : v); if (arr(j["elements"])) m.elems = std::make_shared<J>(j["elements"]); }
     return gModels[n] = m;
 }
 static std::string texRef(const Model& m, std::string r) { for (int i = 0; i < 16; i++) { if (!r.empty() && r[0] == '#') r = r.substr(1); else if (i) return r; else if (r.find('/') != std::string::npos) return r; auto f = m.tex.find(r); if (f == m.tex.end()) return "?"; r = f->second; if (r.empty() || r[0] != '#') return r; } return "?"; }
@@ -157,23 +177,23 @@ static int nearDir(V3 n) { float a[6] = {-n.y, n.y, -n.z, n.z, -n.x, n.x}; retur
 struct Baked { std::vector<BQ> q; float vol = 0, maxY = 0, area = 0; };
 static void boxFace(BQ& q, int d, const float* f, const float* t) { for (int i = 0; i < 4; i++) { q.p[i] = {CORNER[d][i][0] ? t[0] : f[0], CORNER[d][i][1] ? t[1] : f[1], CORNER[d][i][2] ? t[2] : f[2]}; stdUV(d, q.p[i], q.uv[i]); } q.dir = d; }
 static void bakeModel(const Model& m, int rx, int ry, int rz, bool uvlock, Baked& out) {
-    for (id eo in m.elems) {
-        NSDictionary* e = dict(eo); float f[3], t[3]; for (int i = 0; i < 3; i++) f[i] = [e[@"from"][i] floatValue], t[i] = [e[@"to"][i] floatValue];
-        out.vol += fabsf((t[0] - f[0]) * (t[1] - f[1]) * (t[2] - f[2])) / 4096; out.maxY = std::max(out.maxY, t[1]); out.area = std::max(out.area, (t[0] - f[0]) * (t[2] - f[2]) / 256); NSDictionary* rot = dict(e[@"rotation"]);
-        int so = e[@"shade_direction_override"] ? dirId(str(e[@"shade_direction_override"])) : (e[@"shade"] && ![e[@"shade"] boolValue]) ? 1 : -1;
-        for (NSString* dn in dict(e[@"faces"])) {
-            int d = dirId(dn.UTF8String); if (d > 5) continue; NSDictionary* fc = dict(e[@"faces"][dn]); BQ q; boxFace(q, d, f, t); q.tex = texRef(m, str(fc[@"texture"]));
-            float u[4] = {q.uv[0][0], q.uv[0][1], q.uv[2][0], q.uv[2][1]}; if (arr(fc[@"uv"])) for (int i = 0; i < 4; i++) u[i] = [fc[@"uv"][i] floatValue]; int fr = [fc[@"rotation"] intValue] / 90;
+    if (m.elems) for (const J& eo : m.elems->a) {
+        const J& e = dict(eo); float f[3], t[3]; for (int i = 0; i < 3; i++) f[i] = e["from"][i].f(), t[i] = e["to"][i].f();
+        out.vol += fabsf((t[0] - f[0]) * (t[1] - f[1]) * (t[2] - f[2])) / 4096; out.maxY = std::max(out.maxY, t[1]); out.area = std::max(out.area, (t[0] - f[0]) * (t[2] - f[2]) / 256); const J& rot = dict(e["rotation"]);
+        int so = e["shade_direction_override"] ? dirId(str(e["shade_direction_override"])) : (e["shade"] && !e["shade"].b()) ? 1 : -1;
+        for (auto& [dn, fcv] : dict(e["faces"]).o) {
+            int d = dirId(dn); if (d > 5) continue; const J& fc = dict(fcv); BQ q; boxFace(q, d, f, t); q.tex = texRef(m, str(fc["texture"]));
+            float u[4] = {q.uv[0][0], q.uv[0][1], q.uv[2][0], q.uv[2][1]}; if (arr(fc["uv"])) for (int i = 0; i < 4; i++) u[i] = fc["uv"][i].f(); int fr = fc["rotation"].i() / 90;
             for (int i = 0; i < 4; i++) { int j = (i + fr) & 3; q.uv[i][0] = (j == 0 || j == 1) ? u[0] : u[2]; q.uv[i][1] = (j == 0 || j == 3) ? u[1] : u[3]; }
-            if (rot) { V3 o{[rot[@"origin"][0] floatValue], [rot[@"origin"][1] floatValue], [rot[@"origin"][2] floatValue]};
+            if (rot) { V3 o{rot["origin"][0].f(), rot["origin"][1].f(), rot["origin"][2].f()};
                 for (V3& p : q.p) { V3 v{p.x - o.x, p.y - o.y, p.z - o.z};
-                    if (rot[@"axis"]) { int ax = str(rot[@"axis"])[0] - 'x'; float a = [rot[@"angle"] floatValue]; v = rotAx(v, ax, a); if ([rot[@"rescale"] boolValue]) { float k = 1 / cosf(a * M_PI / 180); if (ax != 0) v.x *= k; if (ax != 1) v.y *= k; if (ax != 2) v.z *= k; } }
-                    else { v = rotAx(v, 0, [rot[@"x"] floatValue]); v = rotAx(v, 1, [rot[@"y"] floatValue]); v = rotAx(v, 2, [rot[@"z"] floatValue]); }
+                    if (rot["axis"]) { int ax = str(rot["axis"])[0] - 'x'; float a = rot["angle"].f(); v = rotAx(v, ax, a); if (rot["rescale"].b()) { float k = 1 / cosf(a * M_PI / 180); if (ax != 0) v.x *= k; if (ax != 1) v.y *= k; if (ax != 2) v.z *= k; } }
+                    else { v = rotAx(v, 0, rot["x"].f()); v = rotAx(v, 1, rot["y"].f()); v = rotAx(v, 2, rot["z"].f()); }
                     p = {v.x + o.x, v.y + o.y, v.z + o.z}; } }
-            int cull = fc[@"cullface"] ? dirId(str(fc[@"cullface"])) : 6; auto rotDir = [&](int d) { V3 v = varRot({8.f + DX[d], 8.f + DY[d], 8.f + DZ[d]}, rx, ry, rz); return nearDir({v.x - 8, v.y - 8, v.z - 8}); };
+            int cull = fc["cullface"] ? dirId(str(fc["cullface"])) : 6; auto rotDir = [&](int d) { V3 v = varRot({8.f + DX[d], 8.f + DY[d], 8.f + DZ[d]}, rx, ry, rz); return nearDir({v.x - 8, v.y - 8, v.z - 8}); };
             for (V3& p : q.p) p = varRot(p, rx, ry, rz); if (cull < 6) q.cull = rotDir(cull);
             q.dir = nearDir(nrm(q.p)); if (uvlock && !rot && (rx || ry || rz)) for (int i = 0; i < 4; i++) stdUV(q.dir, q.p[i], q.uv[i]);
-            q.shade = so >= 0 && so < 6 ? so : q.dir; if (fc[@"tintindex"]) q.tint = [fc[@"tintindex"] intValue];
+            q.shade = so >= 0 && so < 6 ? so : q.dir; if (fc["tintindex"]) q.tint = fc["tintindex"].i();
             out.q.push_back(q);
         }
     }
@@ -187,9 +207,9 @@ static std::string defProp(const std::string& k) {  // 저장에서 생략된 �
     auto i = d.find(k); return i == d.end() ? "false" : i->second;
 }
 static bool isDef(const std::string& k, const std::string& v) { return v == defProp(k) || (k == "half" && v == "lower") || (k == "type" && v == "single") || (k == "shape" && v == "north_south") || ((k == "east" || k == "west" || k == "north" || k == "south") && v == "none"); }
-static bool when(NSDictionary* w, const Props& p) {
-    if (arr(w[@"OR"])) { for (id x in w[@"OR"]) if (when(dict(x), p)) return true; return false; } if (arr(w[@"AND"])) { for (id x in w[@"AND"]) if (!when(dict(x), p)) return false; return true; }
-    for (NSString* k in w) { std::string v = str(w[k]); auto i = p.find(k.UTF8String); bool neg = !v.empty() && v[0] == '!'; if (neg) v = v.substr(1); bool m = false; size_t s = 0; while (s <= v.size()) { size_t e = v.find('|', s); if (e == std::string::npos) e = v.size(); std::string o = v.substr(s, e - s); if (i != p.end() ? i->second == o : isDef(k.UTF8String, o)) m = true; s = e + 1; } if (m == neg) return false; }
+static bool when(const J& w, const Props& p) {
+    if (arr(w["OR"])) { for (const J& x : w["OR"].a) if (when(dict(x), p)) return true; return false; } if (arr(w["AND"])) { for (const J& x : w["AND"].a) if (!when(dict(x), p)) return false; return true; }
+    for (auto& [k, wv] : w.o) { std::string v = str(wv); auto i = p.find(k); bool neg = !v.empty() && v[0] == '!'; if (neg) v = v.substr(1); bool m = false; size_t s = 0; while (s <= v.size()) { size_t e = v.find('|', s); if (e == std::string::npos) e = v.size(); std::string o = v.substr(s, e - s); if (i != p.end() ? i->second == o : isDef(k, o)) m = true; s = e + 1; } if (m == neg) return false; }
     return true;
 }
 static std::set<std::string> gUnknown; std::vector<std::string> unknownBlocks() { std::lock_guard l(gM); return {gUnknown.begin(), gUnknown.end()}; }
@@ -226,8 +246,8 @@ static u16 bake(std::string name, const Props& P) {
     if (B.fluid) { fl |= BF_FLUID; if (B.fluid == 1) fl |= BF_ABSORB; }
     auto fluidLod = [&] { fl |= BF_LODSOLID; Tex& t = tex(B.fluid == 1 ? "block/water_still" : "block/lava_still"); for (auto* c : {&B.top, &B.side}) { *c = {}; if (B.fluid == 1) { c->tint = TINT_WATER; for (int k = 0; k < 3; k++) c->tinted[k] = t.avg[k] * .80f, c->base[k] = .012f; } else memcpy(c->base, t.avg, 12); } };
     if (name == "water" || name == "lava" || name == "bubble_column") { fluidLod(); return finish(); }
-    Baked b; auto apply = [&](id a) { NSDictionary* v = dict(arr(a) ? a[0] : a); Model m = model(str(v[@"model"])); bakeModel(m, [v[@"x"] intValue], [v[@"y"] intValue], [v[@"z"] intValue], [v[@"uvlock"] boolValue], b); };
-    std::string sf = "assets/minecraft/blockstates/" + name + ".json"; NSDictionary* bs = dict(json(sf)); int fr = facingRot(P); bool special = true;
+    Baked b; auto apply = [&](const J& a) { const J& v = dict(arr(a) ? a[0] : a); Model m = model(str(v["model"])); bakeModel(m, v["x"].i(), v["y"].i(), v["z"].i(), v["uvlock"].b(), b); };
+    std::string sf = "assets/minecraft/blockstates/" + name + ".json"; J bsd = json(sf); const J& bs = dict(bsd); int fr = facingRot(P); bool special = true;
     auto all = [](std::string s) { return std::array<std::string, 6>{s, s, s, s, s, s}; };
     if (ends(name, "shulker_box")) addBox(b, {0, 0, 0, 16, 16, 16}, all("block/" + name), 0);
     else if (ends(name, "chest")) {
@@ -242,10 +262,10 @@ static u16 bake(std::string name, const Props& P) {
     else if (has(name, "golem_statue")) addBox(b, {4, 0, 5, 12, 14, 11}, all("block/copper_block"), fr);
     else special = false;
     if (!special && bs) {
-        if (NSDictionary* vs = dict(bs[@"variants"])) { id best = nil; int bestScore = -1;
-            for (NSString* k in vs) { std::string s = k.UTF8String; int score = 0; bool ok = true; size_t i = 0; while (i < s.size() && ok) { size_t c = s.find(',', i); if (c == std::string::npos) c = s.size(); size_t e = s.find('=', i); std::string pk = s.substr(i, e - i), pv = s.substr(e + 1, c - e - 1); auto f = P.find(pk); if (f != P.end()) ok = f->second == pv; else score += isDef(pk, pv); i = c + 1; } if (ok && score > bestScore) bestScore = score, best = vs[k]; }
-            if (best) apply(best); }
-        for (id mp in arr(bs[@"multipart"])) if (!dict(mp[@"when"]) || when(mp[@"when"], P)) apply(mp[@"apply"]);
+        if (const J& vs = dict(bs["variants"])) { const J* best = nullptr; int bestScore = -1;
+            for (auto& [k, vv] : vs.o) { const std::string& s = k; int score = 0; bool ok = true; size_t i = 0; while (i < s.size() && ok) { size_t c = s.find(',', i); if (c == std::string::npos) c = s.size(); size_t e = s.find('=', i); std::string pk = s.substr(i, e - i), pv = s.substr(e + 1, c - e - 1); auto f = P.find(pk); if (f != P.end()) ok = f->second == pv; else score += isDef(pk, pv); i = c + 1; } if (ok && score > bestScore) bestScore = score, best = &vv; }
+            if (best) apply(*best); }
+        for (const J& mp : arr(bs["multipart"]).a) if (!dict(mp["when"]) || when(mp["when"], P)) apply(mp["apply"]);
     } else if (!special) { gUnknown.insert(name); addBox(b, {0, 0, 0, 16, 16, 16}, all("block/stone"), 0); }
     // 분류: 완전한 정육면체 면과 나머지 모델 면
     u8 tint = tintFor(name, P); int layer = 0; std::vector<int> faceQ[6]; std::vector<int> rest;
@@ -280,7 +300,7 @@ static u16 bake(std::string name, const Props& P) {
 }
 u16 internState(const u8* raw, size_t n, int tag) {
     static std::unordered_map<u64, u32> g; static std::shared_mutex sm; static thread_local std::unordered_map<u64, u32> l;
-    return cachedId(hashBytes(raw, n, tag), l, g, sm, [&]() -> u32 { @autoreleasepool {
+    return cachedId(hashBytes(raw, n, tag), l, g, sm, [&]() -> u32 {
         std::string name; Props P; const u8 *p = raw, *e = raw + n; auto s = [&] { std::string r; if (e - p < 2) { p = e; return r; } size_t k = p[0] << 8 | p[1]; p += 2; k = std::min<size_t>(k, e - p); r.assign((const char*)p, k); p += k; return r; };
         // 형식: 문자열 | {Name, Properties} | {id, properties} | {"": 앞의 값}
         std::function<bool(int)> val = [&](int t) -> bool {
@@ -289,7 +309,7 @@ u16 internState(const u8* raw, size_t n, int tag) {
                 if ((k == "Properties" || k == "properties") && tt == 10) { while (p < e) { int t3 = *p++; if (!t3) break; std::string pk = s(); if (t3 == 8) P[pk] = s(); else if (t3 == 1) P[pk] = std::to_string((int8_t)*p++); else if (t3 == 3 && e - p >= 4) { P[pk] = std::to_string((int)(p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3])); p += 4; } else return false; } }
                 else if (!val(tt)) return false; } return true; };
         if (!val(tag) || name.empty()) { gUnknown.insert("(해석 불가 팔레트 항목)"); return 0; }
-        return bake(name, P); } });
+        return bake(name, P); });
 }
 static int gWaterT, gLavaT; int layerOf(const std::string& t) { for (auto& [k, x] : gTex) if (k.find(t) != std::string::npos && k != "?") return x.layer; return -1; }
 int waterTexture() { return gWaterT; } int lavaTexture() { return gLavaT; }
@@ -298,10 +318,11 @@ u64 assetsKey() { return gKey; } std::string assetsVersion() { return gVer; }
 bool assetsInit(const std::string& over, AssetSink sink, std::string& err) {
     S = sink; for (int i = 0; i < 256; i++) { float v = i / 255.f; gSrgbToLin[i] = v <= .04045f ? v / 12.92f : powf((v + .055f) / 1.055f, 2.4f); } for (int i = 0; i <= 4096; i++) gLin2S[i] = linToS(i / 4096.f);
     gBlocks = (BlockInfo*)calloc(65536, sizeof(BlockInfo)); gModelRefs = (ModelRef*)calloc(MAX_MODEL_QUADS * 2, sizeof(ModelRef)); std::string jar = over;
-    if (jar.empty()) { NSString* v = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/minecraft/versions"]; long bw = -1;
-        for (NSString* d in [NSFileManager.defaultManager contentsOfDirectoryAtPath:v error:nil]) { std::string f = [NSString stringWithFormat:@"%@/%@/%@.jar", v, d, d].UTF8String; Zip z; if (!z.open(f.c_str()) || !z.has("assets/minecraft/blockstates/stone.json")) continue; std::vector<u8> b; if (!z.get("version.json", b)) continue; NSDictionary* j = dict([NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:b.data() length:b.size()] options:0 error:nil]); long w = [j[@"world_version"] longValue]; if (w > bw) bw = w, jar = f; } }
+    if (jar.empty()) { std::string v = minecraftDir() + "/versions"; long bw = -1;
+        for (auto& d : listDir(v)) { std::string f = v + "/" + d + "/" + d + ".jar"; if (!fileExists(f)) continue; Zip z; if (!z.open(f.c_str()) || !z.has("assets/minecraft/blockstates/stone.json")) continue; std::vector<u8> b; if (!z.get("version.json", b)) continue; J j = parseJson(b); long w = (long)j["world_version"].num(); if (w > bw) bw = w, jar = f; } }
+    jar = normPath(jar);
     if (jar.empty() || !Z.open(jar.c_str())) { err = TR("No Minecraft installation (versions/*.jar) was found. It is needed to read block textures. You can point to a jar with --jar.", "마인크래프트 설치본(versions/*.jar)을 찾지 못했습니다. 블록 텍스처를 읽으려면 필요합니다. --jar 로 직접 지정할 수 있습니다."); return false; }
-    struct stat st; stat(jar.c_str(), &st); gKey = hashBytes((const u8*)jar.data(), jar.size(), st.st_size); gVer = jar.substr(jar.rfind('/') + 1); if (ends(gVer, ".jar")) gVer.resize(gVer.size() - 4);
+    u64 jsz = 0; int64_t jmt = 0; fileStat(jar, jsz, jmt); gKey = hashBytes((const u8*)jar.data(), jar.size(), jsz); gVer = jar.substr(jar.rfind('/') + 1); if (ends(gVer, ".jar")) gVer.resize(gVer.size() - 4);
     Img q; q.w = q.h = 16; q.px.resize(1024); for (int i = 0; i < 256; i++) { bool a = ((i & 15) < 8) != (i < 128); u8 c[4] = {(u8)(a ? 200 : 60), 0, (u8)(a ? 200 : 60), 255}; memcpy(&q.px[i * 4], c, 4); } addTex("?", q, 1);
     const char* cn[3] = {"grass", "foliage", "dry_foliage"}; for (int i = 0; i < 3; i++) { std::vector<u8> b; if (Z.get(std::string("assets/minecraft/textures/colormap/") + cn[i] + ".png", b)) png(b, cmap[i]); }
     gBiomes[0] = makeBiome("plains"); S.materials[0] = {0, 0, 0xffffff, 0xffffff, 0}; gWaterT = tex("block/water_still").layer; gLavaT = tex("block/lava_still").layer; tex("block/grass_block_top"); return true;

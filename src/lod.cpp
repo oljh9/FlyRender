@@ -1,8 +1,8 @@
 // 지역(512x512) 하나를 LOD 1~6 메시로 변환. 하늘에서 닿는 공기와 맞닿은 면만 남긴다.
 #include "core.hpp"
 #include <algorithm>
-#include <fcntl.h>
-#include <unistd.h>
+#include "plat.hpp"
+#include <climits>
 
 u32 neighborMask(const WorldInfo& w, const Region& r) { u32 m = 0; for (int i = 0, k = 0; i < 9; i++) if (i != 4) { m |= (w.find(r.rx + i % 3 - 1, r.rz + i / 3 - 1) != nullptr) << k++; } return m; }
 
@@ -94,7 +94,7 @@ Col downColor(const Level& P, int X, int Y, int Z) {
 
 bool buildRegionLod(WorldInfo& w, Region& r, LodData& out) {
     static thread_local Scratch scr; static thread_local std::vector<u8> file; Ctx c{w, r}; Arena arena(4 << 20);
-    file.resize(r.size); int fd = open(r.path.c_str(), O_RDONLY); if (fd < 0) return false; fcntl(fd, F_NOCACHE, 0); size_t got = 0; while (got < r.size) { ssize_t g = pread(fd, &file[got], r.size - got, got); if (g <= 0) break; got += g; } close(fd);
+    file.resize(r.size); PFile pf; if (!pf.open(r.path, true)) return false; size_t got = (size_t)std::max<int64_t>(0, pf.read(file.data(), r.size, 0)); pf.close();
     int lo = INT_MAX, hi = INT_MIN;
     for (int i = 0; i < 1024; i++) if (r.has(i) && readChunk(r, i, file.data(), got, arena, c.ch[i], scr)) { Chunk& k = c.ch[i]; for (int s = 0; s < k.nSec; s++) if (!k.sec[s].empty()) { lo = std::min(lo, k.minSec + s); hi = std::max(hi, k.minSec + s); } } else c.ch[i] = {};
     file.clear(); if (file.capacity() > (24u << 20)) file.shrink_to_fit();
