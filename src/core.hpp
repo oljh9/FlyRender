@@ -125,9 +125,9 @@ struct CubeRec { int32_t y0; u32 start; u32 light; /* 0이면 광원 없음, 아
 struct LodCubeRec { int32_t y0; u32 start; u32 cnt[6]; };
 struct LodNodeRec { u8 level, nx, nz, pad; u32 cubeStart, cubeCount; u32 pad2; u64 quadStart; u32 quadCount; int32_t ymin, ymax; u32 pad3; };
 struct LodFileHeader { u32 magic, version; u64 srcSize; int64_t srcMtime; u64 assets; u32 neighbors; u32 nNodes, nCubes; u32 pad; u64 nQuads; int32_t landY, landN, waterY, waterN; /* 가장 흔한 땅·수면 높이 */ };
-constexpr u32 LOD_MAGIC = 0x444f4c57, LOD_VERSION = 6;
+constexpr u32 LOD_MAGIC = 0x444f4c57, LOD_VERSION = 7;
 constexpr int LOW = 128;  // 지역당 4블록 칸. 칸에서 가장 낮은 블록 높이 (y+64)/4, 비었으면 255
-struct LodData { std::vector<u8> low = std::vector<u8>(LOW * LOW, 255); LodFileHeader h{}; std::vector<LodNodeRec> nodes; std::vector<LodCubeRec> cubes; std::vector<u64> quads; };
+struct LodData { std::vector<u8> low = std::vector<u8>(LOW * LOW, 255), wet = std::vector<u8>(LOW * LOW, 255);  /* wet: 수면 높이, 같은 단위 */ LodFileHeader h{}; std::vector<LodNodeRec> nodes; std::vector<LodCubeRec> cubes; std::vector<u64> quads; };
 u32 neighborMask(const WorldInfo& w, const Region& r);
 bool buildRegionLod(WorldInfo& w, Region& r, LodData& out);
 

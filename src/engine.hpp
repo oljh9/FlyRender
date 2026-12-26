@@ -27,12 +27,12 @@ struct RegionRt { Region* src; std::atomic<u8> state{0}; LodData lod; std::strin
 struct Camera { double x = 0, y = 100, z = 0; float yaw = 0, pitch = 0; };
 struct FrameStats { u32 draws = 0, quads = 0, nodes = 0, l0 = 0; float cpuMs = 0, waitMs = 0; u32 kind[6] = {}; };
 
-struct SkyState { simd_float3 light, sun, moon; float day, night, dusk, sunI, moonI, lamp; simd_float3 sunCol, amb, zen, hor; };
+struct SkyState { simd_float3 light, sun, moon; float day, night, dusk, sunI, moonI, lamp; simd_float3 sunCol, amb, zen, hor, cloudCol, cloudDir; float sunVis; };
 SkyState skyAt(float hour);  // 0~24시
 class Engine {
     friend class PathTracer;
 public:
-    float hour = 10; bool clouds = true; int voidMode = 0;  /* 빈 땅: 0 없음 1 바다 2 평지 */ void unload();  // 다른 맵을 열기 전에 비운다
+    float hour = 10; bool clouds = true; int voidMode = 0; bool mist = true; float mistAmount = 1;  /* 빈 땅: 0 없음 1 바다 2 평지 */ void unload();  // 다른 맵을 열기 전에 비운다
     id<MTLDevice> dev; WorldInfo world; std::string cacheDir; float fovY = 70; float pxPerVoxel = 5.f; int samples = 4; float haze = 0.22f; bool fx = true, fullMode = false; int fullRange = 10000; std::atomic<int> preReady{0}; int preTotal = 0; u64 fullBudget = 0; double tFull = 0; void setFull(bool on);
     bool noCache = false, autoQ = true; float targetMs = 6.5f, minPx = 4.f; std::atomic<float> gpuAvg{3}; u64 budget = 0;
     FrameStats stats; std::atomic<int> built{0}, fromCache{0}; std::atomic<double> tFirstRegion{0}, tAllRegions{0}; std::atomic<int> inflight{0}; int wantCount = 0; std::atomic<float> lastGpuMs{0}; std::atomic<u64> framesDone{0};
@@ -45,9 +45,9 @@ public:
 private:
     struct Rec { float org[3]; float scale; int world[3]; u32 pad; u64 q; u64 l; }; static_assert(sizeof(Rec) == 48);
     struct Cmd { u32 rec, quads; }; struct TCmd { u32 rec, quads; float d; bool model; };
-    struct Uni { simd_float4x4 vp, inv; float cam[3]; float time; float haze, l0dist, size[2]; simd_float4x4 sh[4]; simd_float4 shInfo[4]; float sun[3]; float shOn; float frac[3]; float day; simd_float4 sunCol, ambCol, zen, hor, sunT, moon, cloud, vd, vt; };
+    struct Uni { simd_float4x4 vp, inv; float cam[3]; float time; float haze, l0dist, size[2]; simd_float4x4 sh[4]; simd_float4 shInfo[4]; float sun[3]; float shOn; float frac[3]; float day; simd_float4 sunCol, ambCol, zen, hor, sunT, moon, cloud, vd, vt, cl, cld, mist, mistR; };
     struct Job { float prio; RegionRt* region; Node* node; };
-    id<MTLCommandQueue> queue; id<MTLRenderPipelineState> pipes[2][7], sOpaque, sCut, sLod, sModel; id<MTLDepthStencilState> dWrite, dRead; id<MTLSamplerState> samp, sampClamp; id<MTLTexture> tex, msColor, msDepth, shTex; id<MTLSamplerState> sampCmp; id<MTLTexture> voidTex, voidIdx; id<MTLRenderPipelineState> pVoid[2]; std::vector<u8> voidDone; int voidReady = 0, voidOrg[2] = {0, 0}, grassTex = -1; float landY = 63, seaY = 62.89f; void prepareVoid(); simd_float3 sunDir = {0, 1, 0}; id<MTLTexture> weather, noise3, cloudTex; id<MTLRenderPipelineState> pCloud, pCloudMix; struct Casc { double c[3] = {0, 0, 0}; simd_float3 dir = {0, 1, 0}; bool valid = false; u64 frame = 0, ver = 0; } casc[4]; u64 liveVer = 0; void shadowPass(id<MTLCommandBuffer> cb, int bi, u32& nr, float time);
+    id<MTLCommandQueue> queue; id<MTLRenderPipelineState> pipes[2][7], sOpaque, sCut, sLod, sModel; id<MTLDepthStencilState> dWrite, dRead; id<MTLSamplerState> samp, sampClamp; id<MTLTexture> tex, msColor, msDepth, shTex; id<MTLSamplerState> sampCmp; id<MTLTexture> voidTex, voidIdx; id<MTLRenderPipelineState> pVoid[2]; std::vector<u8> voidDone; int voidReady = 0, voidOrg[2] = {0, 0}, grassTex = -1; float landY = 63, seaY = 62.89f; void prepareVoid(); id<MTLTexture> mistTex; int mistBuilt = -1; float mistRect[4] = {0, 0, 0, 0}; void prepareMist(); simd_float3 sunDir = {0, 1, 0}; id<MTLTexture> weather, noise3, cloudTex; id<MTLRenderPipelineState> pCloud, pCloudMix; struct Casc { double c[3] = {0, 0, 0}; simd_float3 dir = {0, 1, 0}; bool valid = false; u64 frame = 0, ver = 0; } casc[4]; u64 liveVer = 0; void shadowPass(id<MTLCommandBuffer> cb, int bi, u32& nr, float time);
     std::vector<Node*> pre; double preC[2] = {1e18, 0}; size_t prePos = 0; void preload(); float camYaw = 0, camPitch = 0; void bindCommon(id<MTLRenderCommandEncoder> e, const void* U, size_t n, int bi);
     id<MTLBuffer> bMat, bMQ, bTint, bIndex, bRec[3]; GpuHeap heap; dispatch_semaphore_t sem = dispatch_semaphore_create(3); u64 frame = 0; ChunkCache chunks; std::vector<std::unique_ptr<RegionRt>> regions;
     std::vector<std::thread> threads; std::mutex qm; std::condition_variable cv; std::vector<Job> jobs; bool quit = false; int building = 0; std::vector<std::pair<u64, GpuAlloc>> trash; std::vector<Job> wantList; simd_float4 planes[5]; double cx, cy, cz; float focal = 1000;
