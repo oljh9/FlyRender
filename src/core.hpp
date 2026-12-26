@@ -55,7 +55,7 @@ void lodColor(const LodColor& c, u8 biome, float out[3]);
 u32 linToRGB(float r, float g, float b);
 extern float gSrgbToLin[256];
 
-enum : u32 { MF_ROT = 1, MF_FLUIDTOP = 2, MF_ANIM = 4, MF_XF_SHIFT = 4, MF_H_SHIFT = 8, MF_FRAMES_SHIFT = 16, MF_FLUID = 8 };
+enum : u32 { MF_ROT = 1, MF_FLUIDTOP = 2, MF_ANIM = 4, MF_XF_SHIFT = 4, MF_H_SHIFT = 8, MF_FRAMES_SHIFT = 16, MF_FLUID = 8, MF_EMIT = 128, MF_EMIT_SHIFT = 24 };
 struct GpuMaterial { u16 tex, overlay; u32 tint, otint, flags; };
 struct GpuModelQuad { int16_t pos[4][3]; u16 uv[4][2]; u16 tex, flags; u32 pad; };  // 48B, pos 1/1024블록, uv 1/4096
 static_assert(sizeof(GpuModelQuad) == 48);
@@ -105,7 +105,7 @@ struct Region {
 };
 struct WorldInfo { std::string root, regionDir, name; std::vector<std::unique_ptr<Region>> regions;
     std::unordered_map<u64, Region*> map; bool hasPlayer = false; double player[3] = {0,0,0}; float yaw = 0, pitch = 0; bool hasSpawn = false; double spawn[3] = {0,0,0};
-    int64_t chunks = 0;
+    int64_t chunks = 0; std::string dim = "overworld";
     static u64 key(int x, int z) { return (u64)(u32)x << 32 | (u32)z; }
     Region* find(int x, int z) const { auto i = map.find(key(x, z)); return i == map.end() ? nullptr : i->second; }
     bool hasChunk(int cx, int cz) const { Region* r = find(cx >> 5, cz >> 5); return r && r->has((cz & 31) * 32 + (cx & 31)); } };
@@ -116,16 +116,16 @@ bool readChunk(Region& r, int idx, const u8* fileData, size_t fileSize, Arena& a
 extern std::atomic<u64> gInflated, gBadChunks, gChunksRead;
 
 // ---------------------------------------------------------------- 메시
-// 큐브: lo = x6 y6 z6 w6 h6 d2 / hi = mat16 ao8 sky4 blk3 d1
-// LOD : hi = rgb24 sky4 물1 _2 d1
-// 모델: lo = x6 y6 z6 sky4 blk3 / hi = quad20 tint12
+// 큐브: lo = x6 y6 z6 w6 h6 d2 / hi = mat16 ao8 sky4 _3 d1. 광원이 있는 묶음은 면마다 꼭짓점 블록빛 4x4비트를 따로 둔다
+// LOD : hi = rgb24 sky4 물1 _2 d1. rgb 각 채널의 아래 2비트(합쳐 6비트)는 블록빛
+// 모델: lo = x6 y6 z6 sky4 blk4 / hi = quad20 tint12
 constexpr int NRANGE = 35;
 enum { R_OPAQUE = 0, R_DARK = 6, R_CUT = 12, R_MODEL = 18 /* 축 방향 6 + 기타 1 */, R_MNEAR = 25, R_TRANS = 26, R_TMODEL = 27 /* 7 */, R_TNEAR = 34 };
-struct CubeRec { int32_t y0; u32 start; u32 cnt[NRANGE]; };        // 64^3 복셀 묶음
+struct CubeRec { int32_t y0; u32 start; u32 light; /* 0이면 광원 없음, 아니면 위치+1 */ u32 cnt[NRANGE]; };        // 64^3 복셀 묶음
 struct LodCubeRec { int32_t y0; u32 start; u32 cnt[6]; };
 struct LodNodeRec { u8 level, nx, nz, pad; u32 cubeStart, cubeCount; u32 pad2; u64 quadStart; u32 quadCount; int32_t ymin, ymax; u32 pad3; };
 struct LodFileHeader { u32 magic, version; u64 srcSize; int64_t srcMtime; u64 assets; u32 neighbors; u32 nNodes, nCubes; u32 pad; u64 nQuads; };
-constexpr u32 LOD_MAGIC = 0x444f4c57, LOD_VERSION = 4;
+constexpr u32 LOD_MAGIC = 0x444f4c57, LOD_VERSION = 5;
 struct LodData { LodFileHeader h{}; std::vector<LodNodeRec> nodes; std::vector<LodCubeRec> cubes; std::vector<u64> quads; };
 u32 neighborMask(const WorldInfo& w, const Region& r);
 bool buildRegionLod(WorldInfo& w, Region& r, LodData& out);
@@ -135,20 +135,20 @@ struct ChunkCache {
     std::mutex m; std::unordered_map<u64, std::shared_ptr<Entry>> map; u64 clock = 0; size_t maxEntries = 6000;
     std::shared_ptr<Entry> get(WorldInfo& w, int cx, int cz, Scratch& s);
 };
-struct MeshL0 { std::vector<CubeRec> cubes; std::vector<u64> quads; int ymin = 0, ymax = 0; };
+struct MeshL0 { std::vector<CubeRec> cubes; std::vector<u64> quads; std::vector<u16> lights; int ymin = 0, ymax = 0; };
 void buildL0(WorldInfo& w, ChunkCache& cc, int tx, int tz, MeshL0& out);  // 64x64 블록 타일
 
 // 64x64x64 면 집합의 탐욕 병합
 struct SliceSet {
-    u64 mask[64][64]; u32 key[64][64][64]; u64 touched = 0;
+    u64 mask[64][64]; u64 key[64][64][64]; u64 touched = 0;
     SliceSet() { memset(mask, 0, sizeof mask); }
-    inline void put(int s, int u, int v, u32 k) { mask[s][v] |= 1ull << u; key[s][v][u] = k; touched |= 1ull << s; }
+    inline void put(int s, int u, int v, u64 k) { mask[s][v] |= 1ull << u; key[s][v][u] = k; touched |= 1ull << s; }
     template <class CanMerge, class Emit> void run(CanMerge can, Emit emit) {
         while (touched) {
             int s = __builtin_ctzll(touched); touched &= touched - 1;
             u64* m = mask[s]; auto* K = key[s];
             for (int v = 0; v < 64; v++) while (m[v]) {
-                int u = __builtin_ctzll(m[v]); u32 k = K[v][u]; int wd = 1, h = 1;
+                int u = __builtin_ctzll(m[v]); u64 k = K[v][u]; int wd = 1, h = 1;
                 if (can(k)) {
                     while (u + wd < 64 && (m[v] >> (u + wd) & 1) && K[v][u + wd] == k) wd++;
                     u64 row = (wd == 64 ? ~0ull : ((1ull << wd) - 1)) << u;

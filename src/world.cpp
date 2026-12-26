@@ -207,7 +207,7 @@ bool openWorld(const std::string& in, const std::string& dim, WorldInfo& w, std:
     else c = {root + "/dimensions/minecraft/overworld/region", root + "/region", root};
     for (auto& d : c) if (isDir(d) && hasMca(d)) { w.regionDir = d; break; }
     if (w.regionDir.empty()) { err = "이 폴더에서 지역 파일(.mca)을 찾지 못했습니다:\n" + root; return false; }
-    w.root = root; w.name = root.substr(root.rfind('/') + 1);
+    w.dim = dim; w.root = root; w.name = root.substr(root.rfind('/') + 1);
     DIR* d = opendir(w.regionDir.c_str());
     while (auto* e = readdir(d)) { int x, z, n = 0; if (sscanf(e->d_name, "r.%d.%d.mca%n", &x, &z, &n) == 2 && n && !e->d_name[n]) { auto r = std::make_unique<Region>(); r->rx = x; r->rz = z; r->path = w.regionDir + "/" + e->d_name; w.regions.push_back(std::move(r)); } }
     closedir(d);

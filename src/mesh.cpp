@@ -6,7 +6,7 @@
 namespace {
 constexpr int M = 16, W = 96, A = W * W;  // 16블록 여유(빛 전파용) + 64 + 16
 struct Work {
-    std::vector<u16> st; std::vector<u8> sky, blk, op, bio; SliceSet ss; std::vector<u32> q[16], nq; Scratch scr; std::vector<u32> fl; std::vector<u64> out[NRANGE];
+    std::vector<u16> st; std::vector<u8> sky, blk, op, bio; SliceSet ss; std::vector<u32> q[16], nq; Scratch scr; std::vector<u32> fl; std::vector<u64> out[NRANGE]; std::vector<u16> lt[NRANGE];
     std::unordered_map<u32, u16> matCache;
 };
 void spread(Work& k, std::vector<u8>& L, int top) {
@@ -37,7 +37,7 @@ void buildL0(WorldInfo& w, ChunkCache& cc, int tx, int tz, MeshL0& out) {
         for (int g = b; g < H - 1 && k.sky[(size_t)g * A + c] < 15; g++) { u32 i = (u32)g * A + c; if (k.sky[i] > 1) k.q[k.sky[i]].push_back(i); } }
     spread(k, k.sky, 15); k.blk.assign(n, 0); for (u32 i : emit) { u8 e = gEmit[k.st[i]]; k.blk[i] = e; int c = i % A, x = c % W, z = c / W; if (x && z && x < W - 1 && z < W - 1) k.q[e].push_back(i); } spread(k, k.blk, 15);
 
-    const u16* st = k.st.data(); auto occ = [&](u32 i) { return gFlags[st[i]] & BF_OCC; };
+    const bool lamps = !emit.empty(); const u16* st = k.st.data(); auto occ = [&](u32 i) { return gFlags[st[i]] & BF_OCC; };
     static const int DI[6] = {-A, A, -W, W, -1, 1}; int cubes = (H + 63) / 64; out.ymin = INT_MAX; out.ymax = INT_MIN;
     auto tintAt = [&](u32 i, u8 t) { int g = i / A, c = i % A; return tintRGB(t, k.bio[((size_t)((g - 1) / 4) * 24 + (c / W) / 4) * 24 + (c % W) / 4]); };
     auto matOf = [&](u16 s, int d, u32 i) -> u16 { const CubeFace& f = gBlocks[s].face[d]; if (f.mat) return f.mat; u32 a = f.tint ? tintAt(i, f.tint) : 0xffffff, b = f.otint ? tintAt(i, f.otint) : 0xffffff; return internMaterial(f.tex, f.overlay, a, b, (f.rnd ? MF_ROT : 0) | f.xf << MF_XF_SHIFT); };
@@ -45,25 +45,28 @@ void buildL0(WorldInfo& w, ChunkCache& cc, int tx, int tz, MeshL0& out) {
     int cornerOff[6][4][2]; for (int d = 0; d < 6; d++) for (int c = 0; c < 4; c++) { int s[3]; for (int a = 0; a < 3; a++) s[a] = CORNER[d][c][a] * 2 - 1; int o[3] = {s[0], s[1] * A, s[2] * W}; int ax = d < 2 ? 1 : d < 4 ? 2 : 0; cornerOff[d][c][0] = o[(ax + 1) % 3]; cornerOff[d][c][1] = o[(ax + 2) % 3]; }
     const u16 wt = waterTexture(), lt = lavaTexture();
     for (int cy = 0; cy < cubes; cy++) {
-        int g0 = 1 + cy * 64, g1 = std::min(g0 + 64, H - 1); if (g0 >= g1) break; for (auto& v : k.out) v.clear();
+        int g0 = 1 + cy * 64, g1 = std::min(g0 + 64, H - 1); if (g0 >= g1) break; for (auto& v : k.out) v.clear(); for (auto& v : k.lt) v.clear();
         for (int d = 0; d < 6; d++) for (int pass = 0; pass < 2; pass++) {  // pass 0 큐브, 1 유체
             for (int g = g0; g < g1; g++) for (int z = 0; z < 64; z++) { u32 row = (u32)g * A + (z + M) * W + M; const u16* s = st + row; const u16* nb = s + DI[d];
                 for (int x = 0; x < 64; x++) { u8 f = gFlags[s[x]]; if (!(f & (pass ? BF_FLUID : BF_CUBE))) continue; u8 nf = gFlags[nb[x]]; if ((nf & BF_OCC) || (gFull[nb[x]] >> (d ^ 1) & 1)) { if (!pass || d != 1) continue; }
                     u32 i = row + x, ni = i + DI[d]; const BlockInfo& B = gBlocks[s[x]]; u32 mat, ao = 0xff;
                     if (!pass) { if (B.layer && nb[x] != 0 && gBlocks[nb[x]].group == B.group) continue; if (B.layer == 0 || B.layer == 1) { ao = 0; for (int c = 0; c < 4; c++) { u32 a = ni + cornerOff[d][c][0], b = ni + cornerOff[d][c][1]; bool p = occ(a), q = occ(b); int v = p && q ? 0 : 3 - (p + q + (occ(a + cornerOff[d][c][1]) ? 1 : 0)); ao |= v << (c * 2); } } mat = matOf(s[x], d, i); }
                     else { if ((nf & BF_FLUID) && gBlocks[nb[x]].fluid == B.fluid) continue; u16 up = st[i + A]; bool open = !((gFlags[up] & BF_FLUID) && gBlocks[up].fluid == B.fluid); int h = open ? B.fluidH : 9; bool wa = B.fluid == 1;
-                        mat = internMaterial(wa ? wt : lt, 0, wa ? tintAt(i, TINT_WATER) : 0xffffff, 0xffffff, MF_ANIM | MF_FLUID | (h < 9 ? MF_FLUIDTOP | h << MF_H_SHIFT : 0) | (wa ? 32 : 20) << MF_FRAMES_SHIFT); }
-                    u32 key = mat | ao << 16 | (u32)(pass ? std::max(k.sky[ni], k.sky[i]) : k.sky[ni]) << 24 | (u32)((std::max(k.blk[ni], k.blk[i]) + 1) / 2 > 7 ? 7 : (std::max(k.blk[ni], k.blk[i]) + 1) / 2) << 28;
+                        mat = internMaterial(wa ? wt : lt, 0, wa ? tintAt(i, TINT_WATER) : 0xffffff, 0xffffff, (wa ? 0 : MF_EMIT | 15u << MF_EMIT_SHIFT) | MF_ANIM | MF_FLUID | (h < 9 ? MF_FLUIDTOP | h << MF_H_SHIFT : 0) | (wa ? 32 : 20) << MF_FRAMES_SHIFT); }
+                    u64 key = mat | ao << 16 | (u32)(pass ? std::max(k.sky[ni], k.sky[i]) : k.sky[ni]) << 24;
+                    if (lamps) { u64 cl = 0; int self = gEmit[s[x]]; if (pass || self) cl = std::max({(int)k.blk[ni], (int)k.blk[i], self}) * 0x1111ull;
+                        else if (k.blk[ni]) for (int c = 0; c < 4; c++) { int a = cornerOff[d][c][0], b = cornerOff[d][c][1], l = k.blk[ni]; bool oa = occ(ni + a), ob = occ(ni + b); int sum = l + (oa ? l : k.blk[ni + a]) + (ob ? l : k.blk[ni + b]) + ((oa && ob) || occ(ni + a + b) ? l : k.blk[ni + a + b]); cl |= (u64)((sum + 2) / 4) << (c * 4); }
+                        key |= cl << 32; }
                     int gy = g - g0; if (d < 2) k.ss.put(gy, x, z, key); else if (d < 4) k.ss.put(z, x, gy, key); else k.ss.put(x, z, gy, key); } }
             // 재질의 층(불투명/컷아웃/반투명)은 텍스처로 결정된다
-            k.ss.run([](u32 key) { u32 ao = key >> 16 & 255; return ao == 255 || ao == 0xaa || ao == 0x55 || ao == 0; }, [&](int s, int u, int v, int wd, int h, u32 key) {
+            k.ss.run([](u64 key) { u32 ao = key >> 16 & 255; u64 cl = key >> 32; return cl == (cl & 15) * 0x1111 && (ao == 255 || ao == 0xaa || ao == 0x55 || ao == 0); }, [&](int s, int u, int v, int wd, int h, u64 key) {
                 int x = d < 2 ? u : d < 4 ? u : s, y = d < 2 ? s : v, z = d < 2 ? v : d < 4 ? s : u; const BlockInfo& B = gBlocks[st[(u32)(g0 + y) * A + (z + M) * W + x + M]]; int r; bool dark = (key >> 24 & 15) <= 3;
                 if (pass) r = B.fluid == 1 ? R_TRANS : (dark ? R_DARK : R_OPAQUE) + d; else r = B.layer == 0 ? (dark ? R_DARK : R_OPAQUE) + d : B.layer == 1 ? R_CUT + d : R_TRANS;
-                k.out[r].push_back(packQuad(d, s, u, v, wd, h, key)); });
+                k.out[r].push_back(packQuad(d, s, u, v, wd, h, (u32)key)); if (lamps) k.lt[r].push_back((u16)(key >> 32)); });
         }
-        for (int g = g0; g < g1; g++) for (int z = 0; z < 64; z++) { u32 row = (u32)g * A + (z + M) * W + M; for (int x = 0; x < 64; x++) { u16 s = st[row + x]; if (!(gFlags[s] & BF_MODEL)) continue; u32 i = row + x; const BlockInfo& B = gBlocks[s]; int sk = std::max(k.sky[i], k.sky[i + A]), bl = std::min(7, (std::max(k.blk[i], k.blk[i + A]) + 1) / 2);
+        for (int g = g0; g < g1; g++) for (int z = 0; z < 64; z++) { u32 row = (u32)g * A + (z + M) * W + M; for (int x = 0; x < 64; x++) { u16 s = st[row + x]; if (!(gFlags[s] & BF_MODEL)) continue; u32 i = row + x; const BlockInfo& B = gBlocks[s]; int sk = std::max(k.sky[i], k.sky[i + A]), bl = std::max(k.blk[i], k.blk[i + A]);
             u32 lo32 = x | (g - g0) << 6 | z << 12 | sk << 18 | bl << 22; for (u32 m = 0; m < B.modelCount; m++) { const ModelRef& R = gModelRefs[B.modelStart + m]; if (R.cull < 6) { u16 q = st[i + DI[R.cull]]; if ((gFlags[q] & BF_OCC) || (R.trans && q == s)) continue; if (gFlags[q] & BF_MODEL) { const BlockInfo& Q = gBlocks[q]; if (B.pane && Q.pane && Q.group == B.group) continue; const u64* cv = Q.cover[R.cull ^ 1]; if ((R.mask[0] | R.mask[1] | R.mask[2] | R.mask[3]) && !((R.mask[0] & ~cv[0]) | (R.mask[1] & ~cv[1]) | (R.mask[2] & ~cv[2]) | (R.mask[3] & ~cv[3]))) continue; } } u32 t = R.tint ? internTint(tintAt(i, R.tint)) : internTint(0xffffff); k.out[(R.small || sk <= 3) ? (R.trans ? R_TNEAR : R_MNEAR) : (R.trans ? R_TMODEL : R_MODEL) + R.dir].push_back((u64)(R.quad | t << 20) << 32 | lo32); } } }
-        CubeRec cr{}; cr.y0 = y0 + cy * 64; cr.start = out.quads.size(); bool any = false; for (int r = 0; r < NRANGE; r++) { cr.cnt[r] = k.out[r].size(); any |= cr.cnt[r]; out.quads.insert(out.quads.end(), k.out[r].begin(), k.out[r].end()); }
+        CubeRec cr{}; bool anyL = false; for (auto& v : k.lt) for (u16 l : v) if (l) { anyL = true; break; } if (anyL) cr.light = (u32)out.lights.size() + 1; cr.y0 = y0 + cy * 64; cr.start = out.quads.size(); bool any = false; for (int r = 0; r < NRANGE; r++) { cr.cnt[r] = k.out[r].size(); any |= cr.cnt[r]; out.quads.insert(out.quads.end(), k.out[r].begin(), k.out[r].end()); if (anyL) { k.lt[r].resize(k.out[r].size()); out.lights.insert(out.lights.end(), k.lt[r].begin(), k.lt[r].end()); } }
         if (any) { out.cubes.push_back(cr); out.ymin = std::min(out.ymin, cr.y0); out.ymax = std::max(out.ymax, y0 + std::min(cy * 64 + 64, (hi + 1) * 16 - y0)); }
     }
 }
