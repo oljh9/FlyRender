@@ -7,7 +7,7 @@
 u32 neighborMask(const WorldInfo& w, const Region& r) { u32 m = 0; for (int i = 0, k = 0; i < 9; i++) if (i != 4) { m |= (w.find(r.rx + i % 3 - 1, r.rz + i / 3 - 1) != nullptr) << k++; } return m; }
 
 namespace {
-struct Col { u16 t[3], s[3]; };
+struct Col { u16 t[3], s[3], w; };
 struct Level {
     int n, N, S, W; std::vector<u64> occ, v0, v1, vis, need; std::vector<u32> base; std::vector<Col> col;
     void init(int lv, int NN, int WW) { n = lv; N = NN; S = NN + 2; W = WW; occ.assign((size_t)S * S * W, 0); }
@@ -61,18 +61,18 @@ struct Mesher {
 inline void put(Col& c, const float t[3], const float s[3]) { for (int k = 0; k < 3; k++) c.t[k] = (u16)std::min(65535.f, t[k] * 65535.f + .5f), c.s[k] = (u16)std::min(65535.f, s[k] * 65535.f + .5f); }
 
 Col rawColor(const Ctx& c, int X, int Y, int Z) {
-    float t[3]{}, s[3]{}, t2[3]{}, s2[3]{}; int nt = 0, ns = 0, nt2 = 0, ns2 = 0;
+    float t[3]{}, s[3]{}, t2[3]{}, s2[3]{}; int nt = 0, ns = 0, nt2 = 0, ns2 = 0, wet = 0;
     for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++) { bool found = false; for (int dy = 1; dy >= 0; dy--) {
         int x = X + dx, y = Y + dy, z = Z + dz; const Section* se = c.sec(x, y, z); if (!se) continue; u16 id = se->at(x & 15, y & 15, z & 15); if (!(gFlags[id] & BF_LODSOLID)) continue; const BlockInfo& B = gBlocks[id]; u8 bio = se->biomeAt(x & 15, y & 15, z & 15);
         float q[3]; lodColor(B.side, bio, q); for (int k = 0; k < 3; k++) s2[k] += q[k]; ns2++;
         bool open = !(gFlags[c.at(x - 1, y, z)] & BF_LODSOLID) || !(gFlags[c.at(x + 1, y, z)] & BF_LODSOLID) || !(gFlags[c.at(x, y, z - 1)] & BF_LODSOLID) || !(gFlags[c.at(x, y, z + 1)] & BF_LODSOLID); if (open) { for (int k = 0; k < 3; k++) s[k] += q[k]; ns++; }
-        if (!found) { found = true; u16 up = c.at(x, y + 1, z); u8 uf = gFlags[up]; lodColor((uf & BF_LODFLAT) ? gBlocks[up].top : B.top, bio, q); for (int k = 0; k < 3; k++) t2[k] += q[k]; nt2++; if (!(uf & BF_LODSOLID)) { for (int k = 0; k < 3; k++) t[k] += q[k]; nt++; } } } }
-    if (!nt) memcpy(t, t2, 12), nt = nt2; if (!ns) memcpy(s, s2, 12), ns = ns2; Col o{}; if (nt && ns) { for (int k = 0; k < 3; k++) t[k] /= nt, s[k] /= ns; put(o, t, s); } return o;
+        if (!found) { found = true; wet += B.fluid == 1 && !(gFlags[id] & (BF_CUBE | BF_MODEL)); u16 up = c.at(x, y + 1, z); u8 uf = gFlags[up]; lodColor((uf & BF_LODFLAT) ? gBlocks[up].top : B.top, bio, q); for (int k = 0; k < 3; k++) t2[k] += q[k]; nt2++; if (!(uf & BF_LODSOLID)) { for (int k = 0; k < 3; k++) t[k] += q[k]; nt++; } } } }
+    if (!nt) memcpy(t, t2, 12), nt = nt2; if (!ns) memcpy(s, s2, 12), ns = ns2; Col o{}; if (nt && ns) { for (int k = 0; k < 3; k++) t[k] /= nt, s[k] /= ns; put(o, t, s); } o.w = wet > 1; return o;
 }
 Col downColor(const Level& P, int X, int Y, int Z) {
-    u32 t[3]{}, s[3]{}; int nt = 0, ns = 0;
-    for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++) { bool f = false; for (int dy = 1; dy >= 0; dy--) { const Col* c = P.get(X + dx, Z + dz, Y + dy); if (!c) continue; if (!f) { f = true; for (int k = 0; k < 3; k++) t[k] += c->t[k]; nt++; } for (int k = 0; k < 3; k++) s[k] += c->s[k]; ns++; } }
-    Col o{}; if (!ns) { for (int k = 0; k < 3; k++) o.t[k] = o.s[k] = 13000; return o; } for (int k = 0; k < 3; k++) o.t[k] = t[k] / nt, o.s[k] = s[k] / ns; return o;
+    u32 t[3]{}, s[3]{}; int nt = 0, ns = 0, wet = 0;
+    for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++) { bool f = false; for (int dy = 1; dy >= 0; dy--) { const Col* c = P.get(X + dx, Z + dz, Y + dy); if (!c) continue; if (!f) { f = true; for (int k = 0; k < 3; k++) t[k] += c->t[k]; nt++; wet += c->w; } for (int k = 0; k < 3; k++) s[k] += c->s[k]; ns++; } }
+    Col o{}; if (!ns) { for (int k = 0; k < 3; k++) o.t[k] = o.s[k] = 13000; return o; } for (int k = 0; k < 3; k++) o.t[k] = t[k] / nt, o.s[k] = s[k] / ns; o.w = wet > 1; return o;
 }
 }  // namespace
 
@@ -109,7 +109,7 @@ bool buildRegionLod(WorldInfo& w, Region& r, LodData& out) {
                         size_t nc = L.c(X + off[d][0], Z + off[d][1]);
                         while (b) { int y = __builtin_ctzll(b); b &= b - 1; const Col* k = L.get(X, Z, q * 64 + y); if (!k) continue; const u16* p = d == 1 ? k->t : k->s; u32 rgb = linToRGB(p[0] / 65535.f, p[1] / 65535.f, p[2] / 65535.f) & 0xfcfcfc; u32 li = 15;
                             if (!(sk >> y & 1)) { int yy = q * 64 + y + DY[d]; if (yy >= 0 && yy < L.W * 64) li = Mesher::light(L, nc, yy >> 6, yy & 63); else if (yy < 0) li = 9; }
-                            u32 key = rgb | li << 24; if (d < 2) M->ss.put(y, x, z, key); else if (d < 4) M->ss.put(z, x, y, key); else M->ss.put(x, z, y, key); }
+                            u32 key = rgb | li << 24 | (u32)(k->w && d == 1) << 28; if (d < 2) M->ss.put(y, x, z, key); else if (d < 4) M->ss.put(z, x, y, key); else M->ss.put(x, z, y, key); }
                     }
                     size_t before = out.quads.size(); M->ss.run([](u32) { return true; }, [&](int s, int u, int v, int wd, int h, u32 k) { out.quads.push_back(packQuad(d, s, u, v, wd, h, k)); }); cr.cnt[d] = out.quads.size() - before;
                 }

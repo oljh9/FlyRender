@@ -117,7 +117,7 @@ extern std::atomic<u64> gInflated, gBadChunks, gChunksRead;
 
 // ---------------------------------------------------------------- 메시
 // 큐브: lo = x6 y6 z6 w6 h6 d2 / hi = mat16 ao8 sky4 blk3 d1
-// LOD : hi = rgb24 sky4 _3 d1
+// LOD : hi = rgb24 sky4 물1 _2 d1
 // 모델: lo = x6 y6 z6 sky4 blk3 / hi = quad20 tint12
 constexpr int NRANGE = 35;
 enum { R_OPAQUE = 0, R_DARK = 6, R_CUT = 12, R_MODEL = 18 /* 축 방향 6 + 기타 1 */, R_MNEAR = 25, R_TRANS = 26, R_TMODEL = 27 /* 7 */, R_TNEAR = 34 };
@@ -125,7 +125,7 @@ struct CubeRec { int32_t y0; u32 start; u32 cnt[NRANGE]; };        // 64^3 복�
 struct LodCubeRec { int32_t y0; u32 start; u32 cnt[6]; };
 struct LodNodeRec { u8 level, nx, nz, pad; u32 cubeStart, cubeCount; u32 pad2; u64 quadStart; u32 quadCount; int32_t ymin, ymax; u32 pad3; };
 struct LodFileHeader { u32 magic, version; u64 srcSize; int64_t srcMtime; u64 assets; u32 neighbors; u32 nNodes, nCubes; u32 pad; u64 nQuads; };
-constexpr u32 LOD_MAGIC = 0x444f4c57, LOD_VERSION = 3;
+constexpr u32 LOD_MAGIC = 0x444f4c57, LOD_VERSION = 4;
 struct LodData { LodFileHeader h{}; std::vector<LodNodeRec> nodes; std::vector<LodCubeRec> cubes; std::vector<u64> quads; };
 u32 neighborMask(const WorldInfo& w, const Region& r);
 bool buildRegionLod(WorldInfo& w, Region& r, LodData& out);
