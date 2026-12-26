@@ -1,4 +1,4 @@
-// WorldFly 공용 타입: 월드 읽기, 블록 정보, 메시 형식
+// FlyRender 공용 타입: 월드 읽기, 블록 정보, 메시 형식
 #pragma once
 #include <atomic>
 #include <cmath>

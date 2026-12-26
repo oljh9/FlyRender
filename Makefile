@@ -1,5 +1,5 @@
-APP = build/WorldFly.app
-BIN = $(APP)/Contents/MacOS/WorldFly
+APP = build/FlyRender.app
+BIN = $(APP)/Contents/MacOS/FlyRender
 OBJ = $(patsubst src/%,build/%.o,$(wildcard src/*.cpp src/*.mm))
 FLAGS = -std=c++20 -O3 -mcpu=apple-m1 -fobjc-arc -mmacosx-version-min=14.0 -Wall -Wno-unused-variable -Wno-missing-braces
 LIBS = -framework AppKit -framework Metal -framework MetalKit -framework QuartzCore -framework ImageIO -framework UniformTypeIdentifiers -lcompression -lz
