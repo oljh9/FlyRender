@@ -12,21 +12,31 @@ jobs:
         shell: pwsh
         run: |
           clang++ --version
-          clang++ -std=c++20 -O2 -D_USE_MATH_DEFINES -D_CRT_SECURE_NO_WARNINGS -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -DUNICODE -Wno-deprecated-declarations src/world.cpp src/lod.cpp src/mesh.cpp src/assets.cpp src/plat.cpp src/core_engine.cpp src/win/d3d_engine.cpp src/win/main_win.cpp -o FlyRender.exe -ld3d11 -ldxgi -ld3dcompiler -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lwindowscodecs -luuid
+          llvm-rc /fo app.res src/win/app.rc
+          clang++ -std=c++20 -O2 -D_USE_MATH_DEFINES -D_CRT_SECURE_NO_WARNINGS -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -DUNICODE -Wno-deprecated-declarations src/world.cpp src/lod.cpp src/mesh.cpp src/assets.cpp src/plat.cpp src/core_engine.cpp src/win/d3d_engine.cpp src/win/main_win.cpp app.res -o FlyRender.exe "-Wl,/subsystem:windows" "-Wl,/entry:mainCRTStartup" -ld3d11 -ldxgi -ld3dcompiler -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lwindowscodecs -luuid
       - name: Test world
         shell: pwsh
         run: python tools/gen_test_world.py testdata
       - name: Render (software adapter)
         shell: pwsh
         run: |
-          ./FlyRender.exe testdata/world --jar testdata/test.jar --warp --no-cache --pos 20,95,20,-45,25 --time 16 --size 1280x720 --shot shot_block.png
-          ./FlyRender.exe testdata/world --jar testdata/test.jar --warp --no-cache --time 10 --size 1280x720 --shot shot_overview.png
-          ./FlyRender.exe testdata/world --jar testdata/test.jar --warp --pos 20,95,20,-45,25 --time 17.5 --selftest shot_window.png | Out-Host
+          function Run($a) { $p = Start-Process -FilePath ./FlyRender.exe -ArgumentList $a -Wait -PassThru -NoNewWindow -RedirectStandardError err.txt -RedirectStandardOutput out.txt; Get-Content err.txt, out.txt; if ($p.ExitCode -ne 0) { throw "FlyRender exited with $($p.ExitCode)" } }
+          Run "testdata/world --jar testdata/test.jar --warp --no-cache --pos 20,95,20,-45,25 --time 16 --size 1280x720 --shot shot_block.png"
+          Run "testdata/world --jar testdata/test.jar --warp --time 10 --void sea --size 1280x720 --shot shot_overview.png"
+          Run "testdata/world --jar testdata/test.jar --warp --pos 100,66,30,120,3 --time 6.2 --void sea --size 1280x720 --shot shot_sunrise.png"
+          Run "testdata/world --jar testdata/test.jar --warp --pos 20,95,20,-45,25 --time 17.5 --void land --selftest shot_window.png"
           Get-ChildItem shot_*
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory FlyRender | Out-Null
+          Copy-Item FlyRender.exe, LICENSE, README.md FlyRender/
+          Compress-Archive -Path FlyRender -DestinationPath FlyRender-windows-x64.zip
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows-build
           path: |
-            FlyRender.exe
+            FlyRender-windows-x64.zip
             shot_*.png
+            err.txt

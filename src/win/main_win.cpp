@@ -10,18 +10,19 @@
 #include <cstdlib>
 #include <map>
 bool gKorean = false;
+#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #define T(en, ko) (gKorean ? (ko) : (en))
 static std::wstring W(const std::string& s) { std::wstring w(s.size() + 1, 0); w.resize(MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), (int)w.size())); return w; }
 static std::string U8(const std::wstring& w) { std::string s(w.size() * 3 + 1, 0); s.resize(WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), (int)s.size(), nullptr, nullptr)); return s; }
 static const char* kSponsor = "https://github.com/sponsors/oljh9";
 
-struct Opt { std::string world, jar, shot, dim = "overworld", selftest; bool warp = false, noCache = false, noFx = false, pos = false; Camera cam; int w = 1400, h = 860; float hour = 10, quality = 0; } O;
+struct Opt { std::string world, jar, shot, dim = "overworld", selftest; bool warp = false, noCache = false, noFx = false, pos = false; Camera cam; int w = 1400, h = 860; float hour = 10, quality = 0; int voidMode = 0; bool noClouds = false, noMist = false; } O;
 static Camera playerCam(const WorldInfo& w) { Camera c; const double* p = w.hasPlayer ? w.player : w.spawn; if (!w.hasPlayer && !w.hasSpawn && !w.regions.empty()) { c.x = w.regions[0]->rx * 512 + 256; c.z = w.regions[0]->rz * 512 + 256; c.y = 200; return c; } c.x = p[0]; c.y = p[1] + 1.62; c.z = p[2]; if (w.hasPlayer) c.yaw = w.yaw, c.pitch = w.pitch; return c; }
 
 static int headless() {
     EngineD3D e; e.noCache = O.noCache; e.autoQ = false; if (O.quality > 0) e.pxPerVoxel = O.quality; WorldInfo wi; std::string err; int w = O.w, h = O.h;
     if (!openWorld(O.world, O.dim, wi, err)) { logf("error: %s", err.c_str()); return 1; } if (!e.init(O.warp, O.jar, err)) { logf("error: %s", err.c_str()); return 1; }
-    logf("adapter: %s | world: %zu regions, %lld chunks", e.adapterName.c_str(), wi.regions.size(), (long long)wi.chunks); e.fx = !O.noFx; e.hour = O.hour; e.load(std::move(wi));
+    logf("adapter: %s | world: %zu regions, %lld chunks", e.adapterName.c_str(), wi.regions.size(), (long long)wi.chunks); e.fx = !O.noFx; e.hour = O.hour; e.voidMode = O.voidMode; e.clouds = !O.noClouds; e.mist = !O.noMist; e.load(std::move(wi));
     D3D11_TEXTURE2D_DESC t{}; t.Width = w; t.Height = h; t.MipLevels = 1; t.ArraySize = 1; t.Format = DXGI_FORMAT_R8G8B8A8_UNORM; t.SampleDesc.Count = 1; t.BindFlags = D3D11_BIND_RENDER_TARGET; ComPtr<ID3D11Texture2D> target; if (FAILED(e.dev->CreateTexture2D(&t, nullptr, &target))) { logf("error: target texture"); return 1; }
     Camera c = O.pos ? O.cam : e.overview((float)w / h); int quiet = 0; double t0 = nowSec();
     for (;;) { e.render(target.Get(), c, 0, true); if (e.idle()) { if (++quiet > 3) break; } else quiet = 0; Sleep(4); if (nowSec() - t0 > 600) { logf("error: timed out while loading"); return 1; } }
@@ -32,7 +33,7 @@ static int headless() {
 }
 
 // ---------------------------------------------------------------- 창
-enum { C_OPEN = 100, C_PHOTO, C_PHOTOS, C_EXIT, C_EXPLORE, C_RENDER, C_OVERVIEW, C_PLAYER, C_SIDEBAR, C_STATS, C_AUTOQ, C_FULL, C_EN, C_KO, C_SUNRISE, C_DAY, C_SUNSET, C_NIGHT, C_FLOW, C_FX, C_HAZE, C_HELP, C_SPONSOR, C_ABOUT, C_MAPS, C_SPEED, C_HOUR, C_STATUS, C_CLOCK, C_SPEEDL, C_DIM, C_LABEL = 900 };
+enum { C_OPEN = 100, C_PHOTO, C_PHOTOS, C_EXIT, C_EXPLORE, C_RENDER, C_OVERVIEW, C_PLAYER, C_SIDEBAR, C_STATS, C_AUTOQ, C_FULL, C_EN, C_KO, C_SUNRISE, C_DAY, C_SUNSET, C_NIGHT, C_FLOW, C_FX, C_HAZE, C_HELP, C_SPONSOR, C_ABOUT, C_MAPS, C_SPEED, C_HOUR, C_STATUS, C_CLOCK, C_SPEEDL, C_DIM, C_CLOUDS, C_MIST, C_VOID0, C_VOID1, C_VOID2, C_LABEL = 900 };
 struct App {
     EngineD3D e; HWND win = nullptr, view = nullptr, side = nullptr; ComPtr<IDXGISwapChain1> sc; Camera cam, goFrom, goTo; double goT = -1, speed = 22, last = 0, goalHour = -1, fpsT = 0, noteT = 0, vel[3] = {0, 0, 0}; int fc = 0; float fps = 0; bool captured = false, stats = true, flow = false, sideOn = true, full = false, mapAll = false, wasMap = false; long mdx = 0, mdy = 0; std::string note; int frames = 0;
     std::map<int, HWND> ctl; HFONT font = nullptr, bold = nullptr; float dpi = 1; std::vector<std::string> maps; WINDOWPLACEMENT place{sizeof(WINDOWPLACEMENT)}; int vw = 0, vh = 0;
@@ -67,7 +68,7 @@ void buildMenu() {
     HMENU m = menu(T("&File", "파일(&F)")); add(m, C_OPEN, T("Open Map...\tCtrl+O", "맵 불러오기...\tCtrl+O")); sep(m); add(m, C_PHOTO, T("Take Photo\tC", "사진 찍기\tC")); add(m, C_PHOTOS, T("Open Photos Folder", "사진 폴더 열기")); sep(m); add(m, C_EXIT, T("Exit", "끝내기"));
     m = menu(T("&View", "보기(&V)")); add(m, C_EXPLORE, T("Explore Mode", "탐험 모드")); add(m, C_RENDER, T("Render Mode", "렌더 모드")); sep(m); add(m, C_OVERVIEW, T("Overview\tM", "전체 보기\tM")); add(m, C_PLAYER, T("Go to Player Position\tG", "플레이어 위치로\tG")); sep(m); add(m, C_SIDEBAR, T("Sidebar\tTab", "사이드바\tTab")); add(m, C_STATS, T("Show Stats\tH", "화면 정보\tH")); add(m, C_AUTOQ, T("Auto Detail\tP", "디테일 자동 조절\tP")); add(m, C_FULL, T("Full Screen\tF11", "전체 화면\tF11"));
     sep(m); HMENU lm = CreatePopupMenu(); AppendMenuW(m, MF_POPUP, (UINT_PTR)lm, L"Language · 언어"); add(lm, C_EN, "English"); add(lm, C_KO, "한국어");
-    m = menu(T("&Environment", "환경(&E)")); add(m, C_SUNRISE, T("Sunrise", "일출")); add(m, C_DAY, T("Day", "낮")); add(m, C_SUNSET, T("Sunset", "일몰")); add(m, C_NIGHT, T("Night", "밤")); add(m, C_FLOW, T("Let Time Pass\tT", "시간이 흐르게\tT")); sep(m); add(m, C_FX, T("Shaders\tL", "셰이더\tL")); add(m, C_HAZE, T("Distance Haze\tJ", "먼 곳 안개\tJ"));
+    m = menu(T("&Environment", "환경(&E)")); add(m, C_SUNRISE, T("Sunrise", "일출")); add(m, C_DAY, T("Day", "낮")); add(m, C_SUNSET, T("Sunset", "일몰")); add(m, C_NIGHT, T("Night", "밤")); add(m, C_FLOW, T("Let Time Pass\tT", "시간이 흐르게\tT")); sep(m); add(m, C_CLOUDS, T("Clouds\tK", "구름\tK")); add(m, C_MIST, T("Water Mist", "물안개")); add(m, C_FX, T("Shaders\tL", "셰이더\tL")); add(m, C_HAZE, T("Distance Haze\tJ", "먼 곳 안개\tJ")); sep(m); add(m, C_VOID0, T("Void: Leave Empty", "빈 땅: 그대로")); add(m, C_VOID1, T("Void: Fill with Sea", "빈 땅: 바다로 채우기")); add(m, C_VOID2, T("Void: Fill with Plain", "빈 땅: 평지로 채우기"));
     m = menu(T("&Help", "도움말(&H)")); add(m, C_HELP, T("Controls", "조작법")); add(m, C_SPONSOR, T("Sponsor...", "후원하기...")); add(m, C_ABOUT, T("About FlyRender", "FlyRender에 관하여"));
     HMENU old = GetMenu(A->win); SetMenu(A->win, bar); if (old) DestroyMenu(old);
 }
@@ -82,13 +83,14 @@ static void buildSide() {
     head(T("Mode", "모드")); mk(L"BUTTON", T("Explore", "탐험 모드"), BS_AUTORADIOBUTTON | WS_GROUP, C_EXPLORE, x, half, bh); mk(L"BUTTON", T("Render mode", "렌더 모드"), BS_AUTORADIOBUTTON, C_RENDER, x2, half, bh); y += (int)(30 * d);
     head(T("Time of day", "시간대")); mk(L"STATIC", "10:00", 0, C_CLOCK, x, (int)(50 * d), bh, true); mk(TRACKBAR_CLASSW, "", TBS_NOTICKS, C_HOUR, x + (int)(50 * d), w - (int)(50 * d), bh); y += (int)(32 * d); SendMessageW(A->ctl[C_HOUR], TBM_SETRANGE, TRUE, MAKELPARAM(0, 1440));
     { int q = (w - (int)(18 * d)) / 4; int ids[4] = {C_SUNRISE, C_DAY, C_SUNSET, C_NIGHT}; const char* nm[4] = {T("Sunrise", "일출"), T("Day", "낮"), T("Sunset", "일몰"), T("Night", "밤")}; for (int i = 0; i < 4; i++) mk(L"BUTTON", nm[i], 0, ids[i], x + i * (q + (int)(6 * d)), q, bh); y += (int)(34 * d); } mk(L"BUTTON", T("Let time pass", "시간이 흐르게"), BS_AUTOCHECKBOX, C_FLOW, x, w, bh); y += (int)(30 * d);
-    head(T("Effects", "효과")); mk(L"BUTTON", T("Shaders", "셰이더"), BS_AUTOCHECKBOX, C_FX, x, half, bh); mk(L"BUTTON", T("Distance haze", "먼 곳 안개"), BS_AUTOCHECKBOX, C_HAZE, x2, half, bh); y += (int)(30 * d);
+    head(T("Effects", "효과")); mk(L"BUTTON", T("Clouds", "구름"), BS_AUTOCHECKBOX, C_CLOUDS, x, half, bh); mk(L"BUTTON", T("Water mist", "물안개"), BS_AUTOCHECKBOX, C_MIST, x2, half, bh); y += (int)(28 * d); mk(L"BUTTON", T("Shaders", "셰이더"), BS_AUTOCHECKBOX, C_FX, x, half, bh); mk(L"BUTTON", T("Distance haze", "먼 곳 안개"), BS_AUTOCHECKBOX, C_HAZE, x2, half, bh); y += (int)(30 * d);
+    head(T("Fill the void", "빈 땅(공허) 채우기")); { int q = (w - (int)(12 * d)) / 3; const char* nm[3] = {T("None", "없음"), T("Sea", "바다"), T("Plain", "평지")}; for (int i = 0; i < 3; i++) mk(L"BUTTON", nm[i], BS_AUTORADIOBUTTON | (i ? 0 : WS_GROUP), C_VOID0 + i, x + i * (q + (int)(6 * d)), q, bh); y += (int)(30 * d); }
     head(T("Photo · Display", "사진 · 화면")); mk(L"BUTTON", T("Take photo", "사진 찍기"), 0, C_PHOTO, x, half, bh); mk(L"BUTTON", T("Photos folder", "사진 폴더"), 0, C_PHOTOS, x2, half, bh); y += (int)(34 * d); mk(L"BUTTON", T("Full screen", "전체 화면"), 0, C_FULL, x, half, bh); mk(L"BUTTON", T("Show stats", "화면 정보"), BS_AUTOCHECKBOX, C_STATS, x2, half, bh); y += (int)(34 * d); mk(L"BUTTON", T("Auto detail", "디테일 자동"), BS_AUTOCHECKBOX, C_AUTOQ, x, half, bh); mk(L"BUTTON", T("♥ Sponsor", "♥ 후원하기"), 0, C_SPONSOR, x2, half, bh); y += (int)(34 * d);
     A->maps = findWorlds(); std::string cur = A->e.world.root; if (std::find(A->maps.begin(), A->maps.end(), cur) == A->maps.end() && !cur.empty()) A->maps.insert(A->maps.begin(), cur); std::string root = minecraftDir() + "/saves/"; for (auto& m : A->maps) SendMessageW(A->ctl[C_MAPS], CB_ADDSTRING, 0, (LPARAM)W(m.rfind(root, 0) == 0 ? m.substr(root.size()) : m).c_str());
 }
 static void sync() {
     if (!A->side) return; auto chk = [](int id, bool on) { if (A->ctl.count(id)) SendMessageW(A->ctl[id], BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0); }; EngineD3D& e = A->e;
-    chk(C_EXPLORE, !e.fullMode); chk(C_RENDER, e.fullMode); chk(C_FLOW, A->flow); chk(C_FX, e.fx); chk(C_HAZE, e.haze > 0); chk(C_STATS, A->stats); chk(C_AUTOQ, e.autoQ);
+    chk(C_EXPLORE, !e.fullMode); chk(C_RENDER, e.fullMode); chk(C_FLOW, A->flow); chk(C_FX, e.fx); chk(C_HAZE, e.haze > 0); chk(C_CLOUDS, e.clouds); chk(C_MIST, e.mist); for (int i = 0; i < 3; i++) chk(C_VOID0 + i, e.voidMode == i); chk(C_STATS, A->stats); chk(C_AUTOQ, e.autoQ);
     if (GetCapture() != A->ctl[C_HOUR]) SendMessageW(A->ctl[C_HOUR], TBM_SETPOS, TRUE, (int)(e.hour * 60)); SendMessageW(A->ctl[C_SPEED], TBM_SETPOS, TRUE, (int)(log10(A->speed) * 100)); int m = (int)(e.hour * 60) % 1440; wchar_t b[64]; swprintf(b, 64, L"%02d:%02d", m / 60, m % 60); SetWindowTextW(A->ctl[C_CLOCK], b); swprintf(b, 64, L"%.0f b/s", A->speed); SetWindowTextW(A->ctl[C_SPEEDL], b);
     for (size_t i = 0; i < A->maps.size(); i++) if (A->maps[i] == e.world.root) SendMessageW(A->ctl[C_MAPS], CB_SETCURSEL, i, 0); SendMessageW(A->ctl[C_DIM], CB_SETCURSEL, e.world.dim == "nether" ? 1 : e.world.dim == "end" ? 2 : 0, 0);
 }
@@ -104,14 +106,14 @@ static void command(int id) {
         case C_SIDEBAR: A->sideOn = !A->sideOn; resizeView(); break; case C_STATS: A->stats = !A->stats; break; case C_AUTOQ: e.autoQ = !e.autoQ; break; case C_FULL: setFull(!A->full); break;
         case C_EN: case C_KO: gKorean = id == C_KO; buildMenu(); buildSide(); saveSettings(); break;
         case C_SUNRISE: setHour(6.15, true); break; case C_DAY: setHour(12, true); break; case C_SUNSET: setHour(17.9, true); break; case C_NIGHT: setHour(22.5, true); break; case C_FLOW: A->flow = !A->flow; A->goalHour = -1; break;
-        case C_FX: e.fx = !e.fx; break; case C_HAZE: e.haze = e.haze > 0 ? 0 : .22f; break; case C_HELP: help(); break; case C_SPONSOR: ShellExecuteW(nullptr, L"open", W(kSponsor).c_str(), nullptr, nullptr, SW_SHOWNORMAL); break;
+        case C_CLOUDS: e.clouds = !e.clouds; break; case C_MIST: e.mist = !e.mist; break; case C_VOID0: case C_VOID1: case C_VOID2: e.voidMode = id - C_VOID0; break; case C_FX: e.fx = !e.fx; break; case C_HAZE: e.haze = e.haze > 0 ? 0 : .22f; break; case C_HELP: help(); break; case C_SPONSOR: ShellExecuteW(nullptr, L"open", W(kSponsor).c_str(), nullptr, nullptr, SW_SHOWNORMAL); break;
         case C_ABOUT: MessageBoxW(A->win, W(T("FlyRender\n\nThe fast Minecraft world renderer.\nOpen huge maps in under a second and fly over all of it.\n\nWorlds are only ever read, never changed.", "FlyRender\n\n수만 블록짜리 마인크래프트 맵을 빠르게 열고 날아다니는 월드 렌더러.\n\n원본 월드는 읽기만 합니다.")).c_str(), L"FlyRender", MB_OK); break;
     }
     sync(); SetFocus(A->win);
 }
 static void key(int k) {
     EngineD3D& e = A->e;
-    switch (k) { case VK_ESCAPE: capture(false); if (A->full) setFull(false); break; case 'M': command(C_OVERVIEW); break; case 'G': command(C_PLAYER); break; case 'C': command(C_PHOTO); break; case 'R': command(e.fullMode ? C_EXPLORE : C_RENDER); break; case 'N': setHour(e.hour > 6 && e.hour < 18 ? 22.5 : 12, true); break; case 'T': command(C_FLOW); break; case 'L': command(C_FX); break; case 'J': command(C_HAZE); break;
+    switch (k) { case VK_ESCAPE: capture(false); if (A->full) setFull(false); break; case 'M': command(C_OVERVIEW); break; case 'G': command(C_PLAYER); break; case 'C': command(C_PHOTO); break; case 'R': command(e.fullMode ? C_EXPLORE : C_RENDER); break; case 'N': setHour(e.hour > 6 && e.hour < 18 ? 22.5 : 12, true); break; case 'T': command(C_FLOW); break; case 'L': command(C_FX); break; case 'K': command(C_CLOUDS); break; case 'B': command(C_VOID0 + (e.voidMode + 1) % 3); break; case 'J': command(C_HAZE); break;
         case 'H': command(C_STATS); break; case 'P': command(C_AUTOQ); break; case VK_TAB: command(C_SIDEBAR); break; case VK_F11: command(C_FULL); break; case VK_OEM_4: e.autoQ = false; e.pxPerVoxel = std::min(16.f, e.pxPerVoxel * 1.25f); break; case VK_OEM_6: e.autoQ = false; e.pxPerVoxel = std::max(1.f, e.pxPerVoxel / 1.25f); break; case 'O': if (GetKeyState(VK_CONTROL) < 0) command(C_OPEN); break; }
     if (k == 'W' || k == 'A' || k == 'S' || k == 'D') A->wasMap = false; sync();
 }
@@ -127,7 +129,7 @@ static LRESULT CALLBACK winProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
         case WM_SIZE: if (wp != SIZE_MINIMIZED) resizeView(); return 0; case WM_CLOSE: DestroyWindow(h); return 0; case WM_DESTROY: capture(false); PostQuitMessage(0); return 0;
         case WM_COMMAND: command(LOWORD(wp)); return 0; case WM_KEYDOWN: if (!(lp & (1 << 30))) key((int)wp); return 0; case WM_KILLFOCUS: capture(false); return 0;
-        case WM_INITMENUPOPUP: { HMENU mn = (HMENU)wp; EngineD3D& e = A->e; auto c = [&](int id, bool on) { CheckMenuItem(mn, id, on ? MF_CHECKED : MF_UNCHECKED); }; c(C_EXPLORE, !e.fullMode); c(C_RENDER, e.fullMode); c(C_SIDEBAR, A->sideOn); c(C_STATS, A->stats); c(C_AUTOQ, e.autoQ); c(C_FULL, A->full); c(C_EN, !gKorean); c(C_KO, gKorean); c(C_FLOW, A->flow); c(C_FX, e.fx); c(C_HAZE, e.haze > 0); return 0; }
+        case WM_INITMENUPOPUP: { HMENU mn = (HMENU)wp; EngineD3D& e = A->e; auto c = [&](int id, bool on) { CheckMenuItem(mn, id, on ? MF_CHECKED : MF_UNCHECKED); }; c(C_EXPLORE, !e.fullMode); c(C_RENDER, e.fullMode); c(C_SIDEBAR, A->sideOn); c(C_STATS, A->stats); c(C_AUTOQ, e.autoQ); c(C_FULL, A->full); c(C_EN, !gKorean); c(C_KO, gKorean); c(C_FLOW, A->flow); c(C_FX, e.fx); c(C_HAZE, e.haze > 0); c(C_CLOUDS, e.clouds); c(C_MIST, e.mist); for (int i = 0; i < 3; i++) c(C_VOID0 + i, e.voidMode == i); return 0; }
         case WM_LBUTTONDOWN: { POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; if (p.x < A->vw) capture(true); return 0; }
         case WM_MOUSEWHEEL: A->speed = std::clamp(A->speed * exp(GET_WHEEL_DELTA_WPARAM(wp) / 120.0 * .12), 1.0, 5000.0); sync(); return 0;
         case WM_INPUT: { RAWINPUT ri; UINT sz = sizeof ri; if (A->captured && GetRawInputData((HRAWINPUT)lp, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1 && ri.header.dwType == RIM_TYPEMOUSE) { A->mdx += ri.data.mouse.lLastX; A->mdy += ri.data.mouse.lLastY; } return 0; }
@@ -159,7 +161,7 @@ static int gui() {
     NONCLIENTMETRICSW nm{sizeof nm}; SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof nm, &nm, 0, (UINT)(96 * A->dpi)); A->font = CreateFontIndirectW(&nm.lfMessageFont); nm.lfMessageFont.lfWeight = FW_SEMIBOLD; A->bold = CreateFontIndirectW(&nm.lfMessageFont);
     EngineD3D& e = A->e; std::string err; e.noCache = O.noCache; if (O.quality > 0) e.pxPerVoxel = O.quality, e.autoQ = false; if (!e.init(O.warp, O.jar, err)) { MessageBoxW(nullptr, W(err).c_str(), L"FlyRender", MB_OK | MB_ICONERROR); return 1; }
     A->win = win; buildMenu(); WorldInfo wi; while (O.world.empty() || !openWorld(O.world, O.dim, wi, err)) { if (!O.world.empty()) MessageBoxW(win, W(err).c_str(), L"FlyRender", MB_OK | MB_ICONWARNING); O.world = pickFolder(); if (O.world.empty()) return 0; wi = WorldInfo(); }
-    e.fx = !O.noFx; e.hour = O.hour; e.load(std::move(wi)); SetWindowTextW(win, W("FlyRender - " + e.world.name).c_str()); buildSide(); ShowWindow(win, SW_SHOW); resizeView();
+    e.fx = !O.noFx; e.hour = O.hour; e.voidMode = O.voidMode; e.clouds = !O.noClouds; e.mist = !O.noMist; e.load(std::move(wi)); SetWindowTextW(win, W("FlyRender - " + e.world.name).c_str()); buildSide(); ShowWindow(win, SW_SHOW); resizeView();
     { DEVMODEW dm{}; dm.dmSize = sizeof dm; if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 30) e.targetMs = 1000.f / dm.dmDisplayFrequency * .72f; }
     ComPtr<IDXGIDevice> dx; ComPtr<IDXGIAdapter> ad; ComPtr<IDXGIFactory2> fac; e.dev.As(&dx); dx->GetAdapter(&ad); ad->GetParent(IID_PPV_ARGS(&fac)); DXGI_SWAP_CHAIN_DESC1 sd{}; sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; sd.SampleDesc.Count = 1; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.BufferCount = 2; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD; sd.Scaling = DXGI_SCALING_STRETCH;
     if (FAILED(fac->CreateSwapChainForHwnd(e.dev.Get(), A->view, &sd, nullptr, nullptr, &A->sc))) { MessageBoxW(win, L"Could not create the swap chain.", L"FlyRender", MB_OK | MB_ICONERROR); return 1; } fac->MakeWindowAssociation(win, DXGI_MWA_NO_ALT_ENTER);
@@ -175,9 +177,10 @@ static int gui() {
     }
 }
 int main(int argc, char** argv) {
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) { freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr); }
     int n = 0; LPWSTR* wa = CommandLineToArgvW(GetCommandLineW(), &n); std::vector<std::string> a; for (int i = 0; i < n; i++) a.push_back(U8(wa[i])); (void)argc; (void)argv;
     for (int i = 1; i < n; i++) { const std::string& s = a[i]; auto v = [&] { return i + 1 < n ? a[++i] : std::string(); };
-        if (s == "--jar") O.jar = v(); else if (s == "--shot") O.shot = v(); else if (s == "--selftest") O.selftest = v(); else if (s == "--warp") O.warp = true; else if (s == "--no-cache") O.noCache = true; else if (s == "--no-shader") O.noFx = true; else if (s == "--time") O.hour = (float)atof(v().c_str()); else if (s == "--dim") O.dim = v(); else if (s == "--quality") O.quality = (float)atof(v().c_str());
+        if (s == "--jar") O.jar = v(); else if (s == "--shot") O.shot = v(); else if (s == "--selftest") O.selftest = v(); else if (s == "--warp") O.warp = true; else if (s == "--no-cache") O.noCache = true; else if (s == "--no-shader") O.noFx = true; else if (s == "--void") O.voidMode = v() == "sea" ? 1 : 2; else if (s == "--no-clouds") O.noClouds = true; else if (s == "--no-mist") O.noMist = true; else if (s == "--time") O.hour = (float)atof(v().c_str()); else if (s == "--dim") O.dim = v(); else if (s == "--quality") O.quality = (float)atof(v().c_str());
         else if (s == "--size") sscanf(v().c_str(), "%dx%d", &O.w, &O.h); else if (s == "--pos") O.pos = sscanf(v().c_str(), "%lf,%lf,%lf,%f,%f", &O.cam.x, &O.cam.y, &O.cam.z, &O.cam.yaw, &O.cam.pitch) >= 3; else if (s == "--help") { printf("FlyRender [world folder] [--jar file] [--pos x,y,z,yaw,pitch] [--time 0-24] [--size WxH] [--shot out.png] [--warp] [--no-cache] [--no-shader]\n"); return 0; } else if (!s.empty() && s[0] != '-') O.world = normPath(s); }
     if (!O.shot.empty()) { if (O.world.empty()) { fprintf(stderr, "--shot needs a world folder\n"); return 2; } if (O.w == 1400 && O.h == 860) O.w = 1280, O.h = 720; return headless(); }
     return gui();
