@@ -218,6 +218,7 @@ static std::set<std::string> gUnknown; std::vector<std::string> unknownBlocks() 
 static bool has(const std::string& s, const char* t) { return s.find(t) != std::string::npos; }
 static bool ends(const std::string& s, const std::string& t) { return s.size() >= t.size() && !s.compare(s.size() - t.size(), t.size(), t); }
 // 윤나는 블록: 아래 3비트는 거칠기 단계(1 아주 매끈 … 5 거침), 8은 금속
+#include "edit.hpp"
 static u8 glossOf(const std::string& n) {
     auto has = [&](const char* s) { return n.find(s) != std::string::npos; };
     if (has("_ore") || has("raw_")) return 0;
@@ -322,7 +323,7 @@ u16 internState(const u8* raw, size_t n, int tag) {
                 if ((k == "Properties" || k == "properties") && tt == 10) { while (p < e) { int t3 = *p++; if (!t3) break; std::string pk = s(); if (t3 == 8) P[pk] = s(); else if (t3 == 1) P[pk] = std::to_string((int8_t)*p++); else if (t3 == 3 && e - p >= 4) { P[pk] = std::to_string((int)(p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3])); p += 4; } else return false; } }
                 else if (!val(tt)) return false; } return true; };
         if (!val(tag) || name.empty()) { gUnknown.insert("(해석 불가 팔레트 항목)"); return 0; }
-        return bake(name, P); });
+        u16 id = bake(name, P); if (id) gStateDefs[id] = {name, {P.begin(), P.end()}}; return id; });
 }
 static int gWaterT, gLavaT; int layerOf(const std::string& t) { for (auto& [k, x] : gTex) if (k.find(t) != std::string::npos && k != "?") return x.layer; return -1; }
 int waterTexture() { return gWaterT; } int lavaTexture() { return gLavaT; }

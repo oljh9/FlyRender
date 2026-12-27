@@ -13,7 +13,7 @@ jobs:
         run: |
           clang++ --version
           llvm-rc /fo app.res src/win/app.rc
-          clang++ -std=c++20 -O2 -D_USE_MATH_DEFINES -D_CRT_SECURE_NO_WARNINGS -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -DUNICODE -Wno-deprecated-declarations src/world.cpp src/lod.cpp src/mesh.cpp src/assets.cpp src/plat.cpp src/core_engine.cpp src/pt_core.cpp src/win/d3d_engine.cpp src/win/d3d_pt.cpp src/win/main_win.cpp app.res -o FlyRender.exe "-Wl,/subsystem:windows" "-Wl,/entry:mainCRTStartup" -ld3d11 -ldxgi -ld3dcompiler -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lwindowscodecs -luuid
+          clang++ -std=c++20 -O2 -D_USE_MATH_DEFINES -D_CRT_SECURE_NO_WARNINGS -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -DUNICODE -Wno-deprecated-declarations src/world.cpp src/lod.cpp src/mesh.cpp src/assets.cpp src/plat.cpp src/core_engine.cpp src/edit.cpp src/pt_core.cpp src/win/d3d_engine.cpp src/win/d3d_pt.cpp src/win/main_win.cpp app.res -o FlyRender.exe "-Wl,/subsystem:windows" "-Wl,/entry:mainCRTStartup" -ld3d11 -ldxgi -ld3dcompiler -luser32 -lgdi32 -lole32 -lshell32 -lcomctl32 -lwindowscodecs -luuid
       - name: Package
         shell: pwsh
         run: |

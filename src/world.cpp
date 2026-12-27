@@ -159,7 +159,10 @@ bool inflateAny(int type, const u8* p, size_t n, std::vector<u8>& out, size_t& l
 bool hasMca(const std::string& p) { for (auto& f : listDir(p)) if (f.size() > 4 && !f.compare(f.size() - 4, 4, ".mca")) return true; return false; }
 }  // namespace
 
+bool inflateChunk(int type, const u8* p, size_t n, std::vector<u8>& out, size_t& len) { return inflateAny(type, p, n, out, len); }
+extern bool (*gChunkHook)(int cx, int cz, Arena& a, Chunk& out, bool& ok);
 bool readChunk(Region& r, int idx, const u8* fd, size_t fs, Arena& a, Chunk& out, Scratch& s) {
+    if (gChunkHook) { bool ok = false; if (gChunkHook(r.rx * 32 + (idx & 31), r.rz * 32 + (idx >> 5), a, out, ok)) return ok; }
     const u8* l = r.loc + idx * 4; size_t off = (size_t)(l[0] << 16 | l[1] << 8 | l[2]) * 4096; if (!off) return false;
     gChunksRead++;
     const u8* p; size_t avail;

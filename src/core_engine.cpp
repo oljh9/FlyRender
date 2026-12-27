@@ -18,15 +18,16 @@ void GpuHeap::free(const GpuAlloc& a) { if (a.slab < 0) return; std::lock_guard 
 void EngineCore::load(WorldInfo&& w) {
     world = std::move(w); tLoadStart = nowSec(); u64 h = 1469598103934665603ull; for (char c : world.regionDir) h = (h ^ (u8)c) * 1099511628211ull; char b[32]; snprintf(b, sizeof b, "%016llx", h);
     cacheDir = cacheBase() + "/" + b; if (!noCache) makeDirs(cacheDir);
-    for (auto& r : world.regions) { auto rt = std::make_unique<RegionRt>(); rt->src = r.get(); rt->cacheFile = cacheDir + "/r." + std::to_string(r->rx) + "." + std::to_string(r->rz) + ".lod"; regions.push_back(std::move(rt)); }
+    for (auto& r : world.regions) { auto rt = std::make_unique<RegionRt>(); rt->src = r.get(); rt->cacheFile = cacheDir + "/r." + std::to_string(r->rx) + "." + std::to_string(r->rz) + ".lod"; rtMap[WorldInfo::key(r->rx, r->rz)] = rt.get(); regions.push_back(std::move(rt)); }
     // 가장 큰 연결 덩어리(본 지도)를 찾아 시작 화면에 쓴다
     std::unordered_map<u64, bool> seen; for (auto& r : world.regions) { allR.push_back(r.get()); if (seen[WorldInfo::key(r->rx, r->rz)]) continue; std::vector<Region*> st{r.get()}, comp; seen[WorldInfo::key(r->rx, r->rz)] = true; while (!st.empty()) { Region* a = st.back(); st.pop_back(); comp.push_back(a); for (int d = 0; d < 9; d++) if (Region* b = world.find(a->rx + d % 3 - 1, a->rz + d / 3 - 1); b && !seen[WorldInfo::key(b->rx, b->rz)]) { seen[WorldInfo::key(b->rx, b->rz)] = true; st.push_back(b); } } if (comp.size() > mainR.size()) mainR.swap(comp); }
     if (!nWorkers) nWorkers = std::max(2, (int)std::thread::hardware_concurrency() - 2); for (int i = 0; i < nWorkers; i++) threads.emplace_back([this] { worker(); });
 }
-void EngineCore::stop() { { std::lock_guard g(qm); quit = true; } cv.notify_all(); for (auto& t : threads) t.join(); threads.clear(); gpuDrain(); }
+void EngineCore::stop() { { std::lock_guard g(qm); quit = true; } cv.notify_all(); for (auto& t : threads) t.join(); threads.clear(); { std::lock_guard g(em); editQuit = true; } ecv.notify_all(); for (auto& t : editThreads) t.join(); editThreads.clear(); gpuDrain(); }
 
 void EngineCore::unload() {
     voidReady = 0; mistBuilt = -1; voidInit = false; mistReady = false;     stop(); for (Node* n : uploads) { free(n->mem.cpu); n->mem.cpu = nullptr; } uploads.clear(); for (auto& r : regions) { r->cache.close(); r->src->file.close(); } gpuUnload();
+    editQ.clear(); editDone.clear(); lodDone.clear(); lodDirty.clear(); lodJob = nullptr; lodRunning = false; editBuilding = 0; rtMap.clear();
     regions.clear(); live.clear(); trash.clear(); drawList.clear(); jobs.clear(); wantList.clear(); pre.clear(); prePos = 0; preC[0] = 1e18; preReady = 0; preTotal = 0; tFull = 0; allR.clear(); mainR.clear(); { std::lock_guard g(chunks.m); chunks.map.clear(); } heap.reset(); for (auto& c : casc) c = {};
     built = 0; fromCache = 0; inflight = 0; building = 0; wantCount = 0; tFirstRegion = 0; tAllRegions = 0; quit = false; world = WorldInfo();
 }
@@ -52,6 +53,46 @@ void EngineCore::worker() {
           if (j.region) { buildRegion(*j.region); std::lock_guard g(qm); building--; } else loadNode(*j.node); }
         inflight--;
     }
+}
+
+// ---------------------------------------------------------------- 편집 반영
+bool EngineCore::editBusy() { std::lock_guard g(em); return !editQ.empty() || editBuilding || !editDone.empty() || lodRunning || !lodDirty.empty(); }
+void EngineCore::editTouched(int x0, int z0, int x1, int z1) {
+    { std::lock_guard g(chunks.m); for (int cz = z0 >> 4; cz <= z1 >> 4; cz++) for (int cx = x0 >> 4; cx <= x1 >> 4; cx++) chunks.map.erase(WorldInfo::key(cx, cz)); }
+    std::vector<Node*> drop;
+    { std::lock_guard g(em);
+      for (int tz = (z0 - 16) >> 6; tz <= (z1 + 16) >> 6; tz++) for (int tx = (x0 - 16) >> 6; tx <= (x1 + 16) >> 6; tx++) { auto it = rtMap.find(WorldInfo::key(tx >> 3, tz >> 3)); if (it == rtMap.end()) continue; RegionRt* r = it->second; if (std::find(lodDirty.begin(), lodDirty.end(), r) == lodDirty.end()) lodDirty.push_back(r); if (r->state != 2) continue;
+          Node& n = r->n0[(tz & 7) * 8 + (tx & 7)]; if (n.state == 0) continue; if (heap.staged) { if (n.state == 2) drop.push_back(&n); continue; } if (!n.editQ) { n.editQ = 1; editQ.push_back(&n); } }
+      lastEdit = nowSec(); if (editThreads.empty() && !heap.staged) { editQuit = false; for (int i = 0; i < 3; i++) editThreads.emplace_back([this] { editWorker(); }); } }
+    if (!drop.empty()) { std::lock_guard g(liveM); for (Node* n : drop) { trash.push_back({frame + 1, n->mem}); n->mem = {}; n->cubes.clear(); n->state = 0; n->want = 1; } std::erase_if(live, [](Node* n) { if (n->want == 1) { n->want = 0; return true; } return false; }); liveVer++; }
+    ecv.notify_all();
+}
+void EngineCore::editWorker() {
+    for (;;) {
+        Node* n = nullptr; RegionRt* lr = nullptr;
+        { std::unique_lock l(em); ecv.wait(l, [&] { return editQuit || !editQ.empty() || lodJob; }); if (editQuit) return; if (!editQ.empty()) { n = editQ.front(); editQ.pop_front(); n->editQ = 0; editBuilding++; } else { lr = lodJob; lodJob = nullptr; } }
+        if (n) { MeshL0 m; buildL0(world, chunks, n->x >> 6, n->z >> 6, m); EditDone d{n, {}, 0, {}, m.ymin, m.ymax};
+            if (!m.quads.empty()) { size_t qb = m.quads.size() * 8; d.mem = heap.alloc(qb + m.lights.size() * 2); d.lightBase = d.mem.gpu + qb; if (d.mem.cpu) { memcpy(d.mem.cpu, m.quads.data(), qb); memcpy(d.mem.cpu + qb, m.lights.data(), m.lights.size() * 2); d.cubes = std::move(m.cubes); } }
+            std::lock_guard g(em); editDone.push_back(std::move(d)); editBuilding--; }
+        else if (lr) { LodDone d{lr, {}}; buildRegionLod(world, *lr->src, d.lod); std::lock_guard g(em); lodDone.push_back(std::move(d)); }
+    }
+}
+void EngineCore::applyEdits() {  // 렌더 스레드, 그릴 목록을 만들기 전에
+    std::vector<EditDone> v; std::vector<LodDone> lv;
+    { std::lock_guard g(em); if (editDone.empty() && lodDone.empty() && lodDirty.empty()) return; v.swap(editDone); lv.swap(lodDone);
+      if (!lodRunning && !lodDirty.empty() && editQ.empty() && !editBuilding && nowSec() - lastEdit > .5 && lodDirty.front()->state == 2) { lodJob = lodDirty.front(); lodDirty.erase(lodDirty.begin()); lodRunning = true; ecv.notify_all(); } }
+    std::vector<EditDone> later;
+    for (auto& d : v) { Node& n = *d.n;
+        if (n.state == 2) { if (n.mem.size) trash.push_back({frame + 1, n.mem}); n.mem = d.mem; n.lightBase = d.lightBase; n.cubes = std::move(d.cubes); liveVer++;
+            if (!n.cubes.empty()) { n.ymin = d.ymin; n.ymax = d.ymax; RegionRt& r = *n.r; int ix = (n.x - r.src->rx * 512), iz = (n.z - r.src->rz * 512); Node* up[6] = {&r.n1[(iz / 128) * 4 + ix / 128], &r.n2[(iz / 256) * 2 + ix / 256], &r.nc[0], &r.nc[1], &r.nc[2], &r.nc[3]}; for (Node* p : up) { p->ymin = std::min(p->ymin, d.ymin); p->ymax = std::max(p->ymax, d.ymax); } r.ymin = std::min(r.ymin, d.ymin); r.ymax = std::max(r.ymax, d.ymax); } }
+        else if (n.state == 1) later.push_back(std::move(d)); else if (d.mem.size) heap.free(d.mem); }
+    for (auto& d : lv) { RegionRt& r = *d.r; std::lock_guard g(qm); bool busy = false; auto each = [&](auto f) { for (Node& n : r.n1) f(n); for (Node& n : r.n2) f(n); for (Node& n : r.nc) f(n); }; each([&](Node& n) { busy |= n.state == 1; });
+        if (busy) { std::lock_guard g2(em); lodDone.push_back(std::move(d)); continue; }
+        { std::lock_guard g2(liveM); std::erase_if(live, [&](Node* n) { return n->r == &r && n->level >= 1; }); liveVer++; }
+        each([&](Node& n) { if (n.mem.size) trash.push_back({frame + 1, n.mem}); n.mem = {}; n.state = 0; n.rec = nullptr; n.lod = nullptr; n.nLod = 0; });
+        r.lod = std::move(d.lod); r.cache.close(); r.cache = PFile(); int y0[64], y1[64]; for (int i = 0; i < 64; i++) { y0[i] = r.n0[i].ymin; y1[i] = r.n0[i].ymax; } setupNodes(r); for (int i = 0; i < 64; i++) if (r.n0[i].state == 2 && !r.n0[i].cubes.empty()) { r.n0[i].ymin = y0[i]; r.n0[i].ymax = y1[i]; }
+        for (int l = 0; l <= 3; l++) { r.nc[l].state = 1; loadNode(r.nc[l]); } std::lock_guard g2(em); lodRunning = false; }
+    if (!later.empty()) { std::lock_guard g(em); for (auto& d : later) editDone.push_back(std::move(d)); }
 }
 void EngineCore::setupNodes(RegionRt& r) {
     int bx = r.src->rx * 512, bz = r.src->rz * 512; r.ymin = INT_MAX; r.ymax = INT_MIN;
@@ -161,7 +202,7 @@ void EngineCore::prepare(const Camera& cam, double time, int W, int H) {
     simd_float4x4 t = simd_transpose(U.vp); planes[0] = t.columns[3] + t.columns[0]; planes[1] = t.columns[3] - t.columns[0]; planes[2] = t.columns[3] + t.columns[1]; planes[3] = t.columns[3] - t.columns[1]; planes[4] = t.columns[3];
     if (autoQ && frame % 4 == 0 && built == (int)regions.size()) {  // GPU 여유에 맞춰 디테일을 천천히 조절
         float g = gpuAvg; if (g > targetMs) pxPerVoxel = std::min(12.f, pxPerVoxel * (g > targetMs * 1.5f ? 1.12f : 1.03f)); else if (g < targetMs * .6f && (fullMode || wantCount < 20)) pxPerVoxel = std::max(minPx, pxPerVoxel / 1.006f); }
-    drawList.clear(); wantList.clear();
+    applyEdits(); drawList.clear(); wantList.clear();
     for (auto& rp : regions) { RegionRt& g = *rp; double x0 = g.src->rx * 512., z0 = g.src->rz * 512.; if (g.state == 2) { collect(&g.nc[3]); continue; } if (g.state == 0) { double dx = std::max({x0 - cx, 0., cx - x0 - 512}), dz = std::max({z0 - cz, 0., cz - z0 - 512}), d = sqrt(dx * dx + dz * dz + cy * cy * .25); wantList.push_back({(float)(1e3 * focal / std::max(d, 64.)) * (visible(x0, -64, z0, x0 + 512, 320, z0 + 512) ? 1.f : .2f), &g, nullptr}); } }
     preload();
     wantCount = (int)wantList.size(); std::sort(wantList.begin(), wantList.end(), [](const Job& a, const Job& b) { return a.prio < b.prio; });

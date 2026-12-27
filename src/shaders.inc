@@ -163,4 +163,8 @@ fragment float4 cloudFS(SV in [[stage_in]], constant Uni& u [[buffer(0)]], textu
 struct CV2 { float4 pos [[position]]; float2 uv; };
 vertex CV2 cloudVS(uint vid [[vertex_id]], constant Uni& u [[buffer(0)]]) { float2 p = float2(vid == 1 ? 3 : -1, vid == 2 ? 3 : -1); CV2 o; o.pos = float4(p, u.cam[1] > u.cloud.x ? 1 : 0, 1); o.uv = float2(p.x, -p.y) * 0.5 + 0.5; return o; }
 fragment float4 cloudMixFS(CV2 in [[stage_in]], texture2d<float> c [[texture(4)]]) { constexpr sampler s(filter::linear, address::clamp_to_edge); float2 p = 1 / float2(c.get_width(), c.get_height()); return c.sample(s, in.uv) * 0.25 + 0.1875 * (c.sample(s, in.uv + p * float2(1.2, 0.5)) + c.sample(s, in.uv + p * float2(-0.5, 1.2)) + c.sample(s, in.uv + p * float2(-1.2, -0.5)) + c.sample(s, in.uv + p * float2(0.5, -1.2))); }
+// 편집 안내선
+struct LineIn { packed_float3 p; uint c; }; struct LineO { float4 pos [[position]]; float4 col; };
+vertex LineO lineVS(uint vid [[vertex_id]], constant Uni& u [[buffer(0)]], device const LineIn* v [[buffer(1)]]) { LineO o; o.pos = u.vp * float4(float3(v[vid].p), 1); uint c = v[vid].c; o.col = float4(c >> 16 & 255, c >> 8 & 255, c & 255, c >> 24) / 255.0; return o; }
+fragment float4 lineFS(LineO in [[stage_in]]) { return in.col; }
 )MSL"

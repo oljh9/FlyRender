@@ -24,7 +24,7 @@ struct RegionRt;
 struct Node {
     RegionRt* r = nullptr; int level = 0; int x = 0, z = 0, size = 0; int ymin = -64, ymax = 320;  // 블록 좌표
     std::atomic<u8> state{0};  // 0 없음 1 처리 중 2 준비됨
-    GpuAlloc mem; u64 lightBase = 0; std::vector<CubeRec> cubes; const LodCubeRec* lod = nullptr; u32 nLod = 0; const LodNodeRec* rec = nullptr; u64 lastUsed = 0; float prio = 0; u64 want = 0;
+    GpuAlloc mem; u64 lightBase = 0; std::vector<CubeRec> cubes; const LodCubeRec* lod = nullptr; u32 nLod = 0; const LodNodeRec* rec = nullptr; u64 lastUsed = 0; float prio = 0; u64 want = 0; u8 editQ = 0;
 };
 struct RegionRt { Region* src; std::atomic<u8> state{0}; LodData lod; std::string cacheFile; PFile cache; Node n0[64], n1[16], n2[4], nc[4]; int ymin = -64, ymax = 320; bool fromCache = false; float prio = 0; };
 struct Camera { double x = 0, y = 100, z = 0; float yaw = 0, pitch = 0; };
@@ -45,6 +45,8 @@ public:
     bool idle() { return wantCount == 0 && inflight == 0 && uploads.empty(); }
     Camera overview(float aspect, bool all = false) const; std::vector<Region*> allR, mainR; u64 gpuUsed() const { return heap.used; } size_t numRegions() const { return regions.size(); }
     float landY = 63, seaY = 62.89f;
+    // 편집: 블록이 바뀐 xz 범위를 알리면 그 자리의 메시를 뒤에서 다시 만들어 바꿔 끼우고, 손을 떼면 먼 거리용 LOD도 다시 만든다
+    void editTouched(int x0, int z0, int x1, int z1); bool editBusy();
     virtual ~EngineCore() {}
     struct Rec { float org[3]; float scale; int world[3]; u32 pad; u64 q; u64 l; };  // q, l: GpuAlloc::gpu와 같은 주소
     struct Cmd { u32 rec, quads; }; struct TCmd { u32 rec, quads; float d; bool model; };
@@ -69,5 +71,8 @@ protected:
     std::vector<std::thread> threads; std::mutex qm; std::condition_variable cv; std::vector<Job> jobs; bool quit = false; int building = 0; std::vector<std::pair<u64, GpuAlloc>> trash; std::vector<Job> wantList; simd_float4 planes[5]; double cx = 0, cy = 0, cz = 0; float focal = 1000;
     std::vector<Node*> drawList; std::vector<Node*> live, uploads; std::mutex liveM;  // uploads: GPU로 올리기를 기다리는 노드(staged일 때)
     void finishNode(Node& n);
+    struct EditDone { Node* n; GpuAlloc mem; u64 lightBase; std::vector<CubeRec> cubes; int ymin, ymax; }; struct LodDone { RegionRt* r; LodData lod; };
+    std::vector<std::thread> editThreads; std::mutex em; std::condition_variable ecv; std::deque<Node*> editQ; std::vector<EditDone> editDone; std::vector<LodDone> lodDone; std::vector<RegionRt*> lodDirty; RegionRt* lodJob = nullptr; bool lodRunning = false, editQuit = false; int editBuilding = 0; double lastEdit = 0; std::unordered_map<u64, RegionRt*> rtMap;
+    void editWorker(); void applyEdits();
     void worker(); void buildRegion(RegionRt& r); void loadNode(Node& n); void setupNodes(RegionRt& r); bool collect(Node* n); float dist(const Node& n) const; bool visible(double x0, double y0, double z0, double x1, double y1, double z1) const; void request(Node* n, float d, bool vis); void evict();
 };
