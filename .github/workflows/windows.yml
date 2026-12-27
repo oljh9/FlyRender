@@ -34,6 +34,8 @@ jobs:
           Run "testdata/world --jar testdata/test.jar --warp --pos 20,95,20,-45,25 --time 17.5 --void land --selftest shot_window.png"
           Run "testdata/world --jar testdata/test.jar --warp --no-clouds --pos 20,95,20,-45,25 --time 16 --size 480x270 --spp 8 --pt shot_scene_day.png"
           Run "testdata/world --jar testdata/test.jar --warp --no-clouds --pos 70,78,30,60,12 --time 22 --size 480x270 --spp 16 --pt shot_scene_night.png"
+          Run "testdata/world --jar testdata/test.jar --warp --no-cache --no-clouds --no-mist --pos 14,82,96,-80,28 --time 8 --size 1280x720 --shot shot_gloss.png"
+          Run "testdata/world --jar testdata/test.jar --warp --no-clouds --pos 14,82,96,-80,28 --time 8 --size 480x270 --spp 16 --pt shot_scene_gloss.png"
           Get-ChildItem shot_*
       - uses: actions/upload-artifact@v4
         if: always()

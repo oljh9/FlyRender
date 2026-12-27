@@ -28,6 +28,7 @@ There is no render distance. Far terrain is drawn from a level-of-detail cache b
 - **Render mode** keeps every block within 10,000 blocks in memory for uninterrupted flying.
 - **Time of day** with sunrise, sunset and night. At night, light-emitting blocks light their surroundings.
 - **Volumetric clouds, water mist, sun shadows and water reflections.**
+- **Glossy blocks.** Polished stone, quartz, glazed terracotta, ice, glass and metal blocks reflect the sky and catch the sun, in the live view and in scene renders.
 - **Infinite sea or plain** to fill the void around a map.
 - **Photos** of the current view at 3840 px or wider, one key press.
 - **Scene render.** Save camera positions as scenes and path-trace them at up to 8K, with per-scene time of day, sun and sky strength, light-block strength, exposure and depth of field.

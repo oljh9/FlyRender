@@ -217,6 +217,17 @@ static bool when(const J& w, const Props& p) {
 static std::set<std::string> gUnknown; std::vector<std::string> unknownBlocks() { std::lock_guard l(gM); return {gUnknown.begin(), gUnknown.end()}; }
 static bool has(const std::string& s, const char* t) { return s.find(t) != std::string::npos; }
 static bool ends(const std::string& s, const std::string& t) { return s.size() >= t.size() && !s.compare(s.size() - t.size(), t.size(), t); }
+// 윤나는 블록: 아래 3비트는 거칠기 단계(1 아주 매끈 … 5 거침), 8은 금속
+static u8 glossOf(const std::string& n) {
+    auto has = [&](const char* s) { return n.find(s) != std::string::npos; };
+    if (has("_ore") || has("raw_")) return 0;
+    if (has("copper")) return has("oxidized") ? 0 : has("weathered") ? 8 | 5 : has("exposed") ? 8 | 4 : 8 | 3;
+    if (n == "iron_block" || n == "gold_block" || n == "iron_door" || n == "iron_trapdoor" || has("weighted_pressure_plate")) return 8 | 3;
+    if (n == "netherite_block" || has("anvil") || n == "cauldron" || n == "hopper") return 8 | 4;
+    if (has("glass") || n == "ice" || n == "packed_ice" || n == "blue_ice" || n == "frosted_ice") return 1;
+    if (n == "diamond_block" || n == "emerald_block" || n == "lapis_block" || n == "redstone_block" || n == "amethyst_block" || has("glazed_terracotta") || has("obsidian")) return 2;
+    if (has("polished_") || has("smooth_stone") || has("quartz") || has("prismarine_brick") || has("dark_prismarine")) return 3;
+    return 0; }
 static int emission(const std::string& n, const Props& p) {
     auto P = [&](const char* k) { auto i = p.find(k); return i == p.end() ? std::string() : i->second; }; auto lit = [&] { return P("lit") == "true"; };
     static const std::map<std::string, int> m = {{"glowstone", 15}, {"sea_lantern", 15}, {"ochre_froglight", 15}, {"verdant_froglight", 15}, {"pearlescent_froglight", 15}, {"shroomlight", 15}, {"jack_o_lantern", 15}, {"lantern", 15}, {"beacon", 15}, {"conduit", 15}, {"fire", 15}, {"lava", 15}, {"end_rod", 14}, {"torch", 14}, {"wall_torch", 14}, {"copper_torch", 14}, {"copper_wall_torch", 14}, {"copper_lantern", 15}, {"soul_torch", 10}, {"soul_wall_torch", 10}, {"soul_lantern", 10}, {"soul_fire", 10}, {"crying_obsidian", 10}, {"nether_portal", 11}, {"end_portal", 15}, {"end_gateway", 15}, {"glow_lichen", 7}, {"ender_chest", 7}, {"enchanting_table", 7}, {"magma_block", 3}, {"amethyst_cluster", 5}, {"large_amethyst_bud", 4}, {"brewing_stand", 1}, {"sculk_catalyst", 6}, {"firefly_bush", 2}, {"open_eyeblossom", 7}};
@@ -238,7 +249,7 @@ static u16 bake(std::string name, const Props& P) {
     name = strip(name); static const std::map<std::string, std::string> ren = {{"grass", "short_grass"}, {"grass_path", "dirt_path"}, {"chain", "iron_chain"}, {"sign", "oak_sign"}, {"wall_sign", "oak_wall_sign"}};
     static const std::set<std::string> air = {"air", "cave_air", "void_air", "structure_void", "barrier", "moving_piston"}; if (air.count(name)) return 0;
     if (auto i = ren.find(name); i != ren.end() && !Z.has("assets/minecraft/blockstates/" + name + ".json")) name = i->second;
-    int sid = gNumStates; if (sid >= 65535) return 0; BlockInfo& B = gBlocks[sid]; u8 fl = 0; B = {}; B.pane = name == "iron_bars" || (name.size() > 5 && name.substr(name.size() - 5) == "_pane") || (name.size() > 5 && name.substr(name.size() - 5) == "_bars"); auto& g = gGroups[name]; if (!g) g = gGroups.size(); B.group = g; B.emit = emission(name, P); gEmit[sid] = B.emit;
+    int sid = gNumStates; if (sid >= 65535) return 0; BlockInfo& B = gBlocks[sid]; u8 fl = 0; B = {}; B.pane = name == "iron_bars" || (name.size() > 5 && name.substr(name.size() - 5) == "_pane") || (name.size() > 5 && name.substr(name.size() - 5) == "_bars"); auto& g = gGroups[name]; if (!g) g = gGroups.size(); B.group = g; B.emit = emission(name, P); gEmit[sid] = B.emit; B.gloss = B.emit >= 6 ? 0 : glossOf(name);
     auto finish = [&] { gFlags[sid] = fl; std::atomic_thread_fence(std::memory_order_release); gNumStates = sid + 1; return (u16)sid; };
     auto prop = [&](const char* k) { auto i = P.find(k); return i == P.end() ? std::string() : i->second; };
     if (name == "light") return finish();
@@ -280,12 +291,12 @@ static u16 bake(std::string name, const Props& P) {
         static const std::set<std::string> rnd = {"stone", "grass_block", "dirt", "sand", "red_sand", "gravel", "netherrack", "coarse_dirt", "bedrock", "deepslate", "podzol", "mycelium", "end_stone", "rooted_dirt"};
         for (int d = 0; d < 6; d++) { CubeFace& f = B.face[d]; BQ& q = b.q[faceQ[d][0]]; f.tex = tex(q.tex).layer; f.tint = q.tint >= 0 ? tint : 0; f.xf = xfs[d][0]; f.rnd = d < 2 && rnd.count(name);
             if (faceQ[d].size() > 1) { BQ& o = b.q[faceQ[d][1]]; if (tex(o.tex).alpha) { f.overlay = tex(o.tex).layer; f.otint = o.tint >= 0 ? tint : 0; } else { f.tex = tex(o.tex).layer; f.tint = o.tint >= 0 ? tint : 0; } }
-            if (f.tint < 1 && f.otint < 1) f.mat = internMaterial(f.tex, f.overlay, 0xffffff, 0xffffff, (f.rnd ? MF_ROT : 0) | f.xf << MF_XF_SHIFT | (B.emit >= 6 ? MF_EMIT | (u32)B.emit << MF_EMIT_SHIFT : 0)); }
+            if (f.tint < 1 && f.otint < 1) f.mat = internMaterial(f.tex, f.overlay, 0xffffff, 0xffffff, (f.rnd ? MF_ROT : 0) | f.xf << MF_XF_SHIFT | (B.emit >= 6 ? MF_EMIT | (u32)B.emit << MF_EMIT_SHIFT : 0) | (u32)B.gloss << MF_GLOSS_SHIFT); }
     } else for (auto& f : faceQ) rest.insert(rest.end(), f.begin(), f.end());
     if (!rest.empty()) {
         fl |= BF_MODEL; B.modelStart = gNRefs; static const std::set<std::string> off = {"short_grass", "fern", "tall_grass", "large_fern", "dandelion", "torchflower", "poppy", "blue_orchid", "allium", "azure_bluet", "red_tulip", "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy", "cornflower", "wither_rose", "lily_of_the_valley", "sunflower", "lilac", "rose_bush", "peony", "bamboo", "seagrass", "tall_seagrass", "crimson_roots", "warped_roots", "nether_sprouts", "small_dripleaf", "bush", "short_dry_grass", "tall_dry_grass"};
         for (int i : rest) { BQ& q = b.q[i]; Tex& t = tex(q.tex); if (gNQuads >= MAX_MODEL_QUADS || gNRefs >= MAX_MODEL_QUADS * 2) break; GpuModelQuad mq{}; for (int c = 0; c < 4; c++) { float v[3] = {q.p[c].x, q.p[c].y, q.p[c].z}; for (int k = 0; k < 3; k++) mq.pos[c][k] = (int16_t)lrintf(std::clamp(v[k] * 64.f, -32000.f, 32000.f)); for (int k = 0; k < 2; k++) mq.uv[c][k] = (u16)std::clamp(q.uv[c][k] * 256.f, 0.f, 4096.f); }
-            mq.tex = t.layer; mq.flags = q.shade | (off.count(name) ? 8 : 0) | (B.emit > 10 ? 16 : 0) | B.emit << 5; static std::unordered_map<u64, u32> qi; u64 h = hashBytes((u8*)&mq, sizeof mq, 11); auto [it, fresh] = qi.try_emplace(h, gNQuads); if (fresh) S.modelQuads[gNQuads++] = mq;
+            mq.tex = t.layer; mq.flags = q.shade | (off.count(name) ? 8 : 0) | (B.emit > 10 ? 16 : 0) | B.emit << 5 | B.gloss << 12; static std::unordered_map<u64, u32> qi; u64 h = hashBytes((u8*)&mq, sizeof mq, 11); auto [it, fresh] = qi.try_emplace(h, gNQuads); if (fresh) S.modelQuads[gNQuads++] = mq;
             ModelRef R{it->second, (u8)q.cull, (u8)(q.tint >= 0 ? tint : 0), (u8)(t.alpha == 2), 6, 0, {}, {}}; V3 nn = nrm(q.p); float ax = fabsf(nn.x), ay = fabsf(nn.y), az = fabsf(nn.z), len = sqrtf(ax * ax + ay * ay + az * az); if (std::max({ax, ay, az}) > len * .999f) R.dir = q.dir; R.small = len < 40; if (q.cull > 5 && R.dir < 6) { float c = q.dir < 2 ? q.p[0].y : q.dir < 4 ? q.p[0].z : q.p[0].x; if (fabsf(c - (q.dir & 1 ? 16 : 0)) < .01f) q.cull = R.cull = q.dir; }
             if (q.cull < 6 && R.dir == q.cull) { int a = q.cull < 2 ? 0 : q.cull < 4 ? 0 : 2, b = q.cull < 2 ? 2 : 1; float lo[2] = {99, 99}, hi[2] = {-99, -99}; for (V3& v : q.p) { float w[3] = {v.x, v.y, v.z}; lo[0] = std::min(lo[0], w[a]); hi[0] = std::max(hi[0], w[a]); lo[1] = std::min(lo[1], w[b]); hi[1] = std::max(hi[1], w[b]); }
                 auto fill = [&](u64* m, bool out) { for (int j = 0; j < 16; j++) for (int i = 0; i < 16; i++) { bool in = out ? (i + 1 > lo[0] + .01f && i < hi[0] - .01f && j + 1 > lo[1] + .01f && j < hi[1] - .01f) : (i >= lo[0] - .01f && i + 1 <= hi[0] + .01f && j >= lo[1] - .01f && j + 1 <= hi[1] + .01f); if (in) m[j >> 2] |= 1ull << ((j & 3) * 16 + i); } }; fill(R.mask, true); if (!t.alpha) fill(B.cover[q.cull], false); }

@@ -11,7 +11,7 @@ struct MQ { packed_short3 p[4]; packed_ushort2 uv[4]; ushort tex, flags; uint pa
 struct LI { uint start, n; float w; uint pad; };
 struct Em { float4 pos; float4 col; };
 struct W { device const uint* brick; device const ushort* pool; device const PB* pb; device const uint* mref; device const MQ* mq; device const uint* tint; device const uchar* biome; };
-struct Hit { float t; float3 n; float3 col; float a; int kind; float3 emit; bool thin; };  // kind 0 불투명 1 물 2 유리
+struct Hit { float t; float3 n; float3 col; float a; int kind; float3 emit; bool thin; uint gl; };  // kind 0 불투명 1 물 2 유리
 constexpr sampler rs(mag_filter::nearest, min_filter::linear, mip_filter::linear, address::repeat);
 constexpr sampler cs(mag_filter::nearest, min_filter::linear, mip_filter::linear, address::clamp_to_edge);
 static float rnd(thread uint& s) { s = s * 747796405u + 2891336453u; uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; w = (w >> 22u) ^ w; return float(w) * (1.0 / 4294967296.0); }
@@ -48,7 +48,7 @@ static bool trace(float3 o, float3 d, float tmax, bool shadow, thread Hit& h, th
         if (id && !first) {
             device const PB& pb = w.pb[id]; float tout = min(tM.x, min(tM.y, tM.z)); float3 n = float3(0); n[ax] = -float(stp[ax]); uint dir = ax == 1 ? (stp.y < 0 ? 1 : 0) : ax == 2 ? (stp.z < 0 ? 3 : 2) : (stp.x < 0 ? 5 : 4); float lod = clamp(log2(max(t * pix * 16.0 * s, 1e-3)), 0.0, 4.0); uint lvl = fl >> 12 & 15;
             if (fl & 2) { uint layer = fl >> 8 & 3; if (!(layer && id == prev)) { float4 k = faceColor(pb, dir, o + d * t - float3(c), c, lod, w, u, tex);
-                    if (!((layer == 1 && k.a < 0.5) || (layer == 2 && k.a < 0.02))) { bool glass = layer == 2 && k.a < 0.9; if (shadow && glass) tr *= mix(float3(1), toLin(k.rgb), k.a) * 0.93; else { h.t = t; h.n = n; h.col = toLin(k.rgb); h.a = k.a; h.thin = false; h.kind = glass ? 2 : 0; h.emit = lvl ? h.col * float(lvl * lvl) / 225.0 : float3(0); return true; } } } }
+                    if (!((layer == 1 && k.a < 0.5) || (layer == 2 && k.a < 0.02))) { bool glass = layer == 2 && k.a < 0.9; if (shadow && glass) tr *= mix(float3(1), toLin(k.rgb), k.a) * 0.93; else { h.t = t; h.n = n; h.col = toLin(k.rgb); h.a = k.a; h.thin = false; h.gl = fl >> 16 & 15; h.kind = glass ? 2 : 0; h.emit = lvl ? h.col * float(lvl * lvl) / 225.0 : float3(0); return true; } } } }
             else {
                 float best = 1e30; float4 bk = float4(0); float3 bn = n; int kind = 0; bool wat = false, thin = false;
                 if ((fl & 4) && s == 1) { float3 off = float3(c); float tmin = t - 0.01, tlim = tout + 0.01;
@@ -64,7 +64,7 @@ static bool trace(float3 o, float3 d, float tmax, bool shadow, thread Hit& h, th
                         if (hit && th < best) { best = th; bn = top ? float3(0, 1, 0) : n; kind = s > 1 ? 0 : 1; wat = true; thin = false; bk = s > 1 ? float4(rgbu(pb.top), 1) : float4(tintOf(4, c, w, u), 1); } }
                     else if (t < best) { best = t; bn = n; kind = 0; bk = float4(rgbu(pb.top), 1); lvl = 15; } }
                 if (best > 1e29 && !(fl & 12) && (fl & 16)) { best = t; bk = float4(rgbu(dir == 1 ? pb.top : pb.side), 1); }
-                if (best < 1e29) { if (best >= t1) return false; if (shadow && kind) tr *= kind == 1 ? float3(0.74, 0.86, 0.90) : mix(float3(1), toLin(bk.rgb), bk.a) * 0.93; else { h.t = best; h.n = bn; h.col = toLin(bk.rgb); h.a = bk.a; h.kind = kind; h.thin = thin; h.emit = lvl && !wat ? h.col * float(lvl * lvl) / 225.0 : float3(0); return true; } }
+                if (best < 1e29) { if (best >= t1) return false; if (shadow && kind) tr *= kind == 1 ? float3(0.74, 0.86, 0.90) : mix(float3(1), toLin(bk.rgb), bk.a) * 0.93; else { h.t = best; h.n = bn; h.col = toLin(bk.rgb); h.a = bk.a; h.kind = kind; h.thin = thin; h.gl = wat ? 0 : fl >> 16 & 15; h.emit = lvl && !wat ? h.col * float(lvl * lvl) / 225.0 : float3(0); return true; } }
             }
         }
         prev = id; pf = fl >> 10 & 3; if (!(fl & 8)) pf = 0; first = false; ax = tM.x < tM.y ? (tM.x < tM.z ? 0 : 2) : (tM.y < tM.z ? 1 : 2); t = tM[ax]; if (t >= t1) return false; tM[ax] += tD[ax]; c[ax] += stp[ax]; if (c[ax] < 0 || c[ax] >= u.dims[ax]) return false;
@@ -78,21 +78,25 @@ kernel void ptCS(texture2d<float, access::read> acc [[texture(0)]], texture2d<fl
     uint2 g = uint2(gid.x, gid.y + u.y0); if (g.x >= u.w || g.y >= u.h) return; uint seed = (g.y * u.w + g.x) * 9781u + u.frame * 6271u + 17u; rnd(seed); W w = {brick, pool, pbs, mref, mq, tint, biome}; float s = u.misc.z;
     float ty = u.cam.w, asp = u.right.w; float2 nd = float2((2 * (float(g.x) + rnd(seed)) / float(u.w) - 1) * ty * asp, (1 - 2 * (float(g.y) + rnd(seed)) / float(u.h)) * ty); float3 d = normalize(u.fwd.xyz + u.right.xyz * nd.x + u.up.xyz * nd.y), o = u.cam.xyz;
     if (u.lens.x > 0) { float a = 6.2831853 * rnd(seed), r = sqrt(rnd(seed)) * u.lens.x; float3 lp = (u.right.xyz * cos(a) + u.up.xyz * sin(a)) * r, fp = o + d * (u.lens.y / max(0.05, dot(d, u.fwd.xyz))); o += lp; d = normalize(fp - o); }
-    float pix = 2 * ty / float(u.h); float3 L = float3(0), T = float3(1), wcol = float3(1), d0 = d; bool spec = true, miss = false, uw = false; float dist0 = 0;
+    float pix = 2 * ty / float(u.h); float3 L = float3(0), T = float3(1), wcol = float3(1), d0 = d; bool spec = true, disc = true, miss = false, uw = false; float dist0 = 0;
     for (int b = 0; b < 8; b++) {
-        Hit h; float3 tr = float3(1); if (!trace(o, d, 1e9, false, h, tr, b == 0 ? pix : 0.02, w, u, tex)) { if (b == 0) miss = true; else L += T * toLin(min(skyColor(d, u, spec), float3(spec ? 20.0 : 1.5))) * u.misc.y * 1.25; break; }
+        Hit h; float3 tr = float3(1); if (!trace(o, d, 1e9, false, h, tr, b == 0 ? pix : 0.02, w, u, tex)) { if (b == 0) miss = true; else L += T * toLin(min(skyColor(d, u, spec && disc), float3(spec && disc ? 20.0 : 1.5))) * u.misc.y * 1.25; break; }
         float3 P = o + d * h.t; if (b == 0) dist0 = h.t * s; if (uw) { float dw = h.t * s; float3 at = exp(-dw * float3(0.30, 0.10, 0.07)); L += T * (1 - at) * wcol * (toLin(u.zen.rgb) * 0.9 + u.sunCol.rgb * 0.16 * max(0.0, u.sunDir.y)) * u.misc.y; T *= at; uw = false; }
         if (spec) L += T * h.emit * u.misc.x * 2.4;
         if (h.kind == 1) { float3 gn = dot(d, h.n) < 0 ? h.n : -h.n, n = gn; if (h.n.y > 0.5) { float2 p = P.xz * s + u.org.xz; float2 gq = 0.05 * (float2(0.8, 0.6) * cos(dot(p, float2(0.8, 0.6)) * 0.9) + float2(-0.5, 0.86) * cos(dot(p, float2(-0.5, 0.86)) * 1.7 + 1.3) + float2(0.96, -0.28) * cos(dot(p, float2(0.96, -0.28)) * 3.1 + 2.1) * 0.7); n = normalize(float3(-gq.x, 1, -gq.y)); if (dot(d, n) > 0) n = gn; }
             float ci = max(0.0, -dot(d, n)), F = 0.02 + 0.98 * pow(1 - ci, 5.0); if (rnd(seed) < F) { d = reflect(d, n); if (dot(d, gn) < 0.02) d = normalize(d + gn * (0.04 - dot(d, gn))); o = P + gn * 2e-3; } else { float3 r = refract(d, n, 1.0 / 1.33); d = dot(r, r) > 0 ? normalize(r) : d; o = P - gn * 2e-3; uw = true; wcol = h.col; } continue; }
         if (h.kind == 2) { float3 n = dot(d, h.n) < 0 ? h.n : -h.n; if (rnd(seed) < 0.06) { d = reflect(d, n); o = P + n * 2e-3; } else { T *= mix(float3(1), h.col, h.a); o = P + d * 3e-3; } continue; }
         float3 n = dot(d, h.n) < 0 ? h.n : -h.n, po = P + n * 2e-3;
+        // 윤나는 블록: 겉면 반사(Fs)와 그 아래 색(kd)으로 나눈다. 금속은 반사에 블록 색이 묻는다
+        float3 kd = float3(1), Fs = float3(0), rd = reflect(d, n); float pr = 0, rough = 1, gp = 1;
+        if (h.gl) { float rr = float(h.gl & 7); rough = 0.012 + 0.012 * rr * rr; gp = 2 / (rough * rough); float fr = pow(1 - max(0.0, -dot(d, n)), 5.0) * max(0.15, 1 - 5 * rough); if (h.gl & 8) { Fs = (h.col + (1 - h.col) * fr) * 0.7; kd = float3(0.3); pr = 0.7; } else { Fs = float3(0.045 + 0.955 * fr); kd = 1 - Fs; pr = clamp(Fs.x, 0.2, 0.9); } }
         { float3 a = abs(u.sunDir.x) > 0.8 ? float3(0, 1, 0) : float3(1, 0, 0), t1 = normalize(cross(a, u.sunDir.xyz)), t2 = cross(u.sunDir.xyz, t1); float an = 6.2831853 * rnd(seed), rr = sqrt(rnd(seed)) * u.misc2.y; float3 sd = normalize(u.sunDir.xyz + (t1 * cos(an) + t2 * sin(an)) * rr); float nl = dot(n, sd); float3 ps = po; if (h.thin && nl < 0) { nl = -nl * 0.7; ps = P - n * 2e-3; }  // 풀잎은 뒤에서 온 빛도 비친다
-          if (nl > 0) { Hit h2; float3 t3 = float3(1); if (!trace(ps, sd, 1e9, true, h2, t3, 0.02, w, u, tex)) L += T * h.col * u.sunCol.rgb * nl * t3; } }
+          if (nl > 0) { Hit h2; float3 t3 = float3(1); if (!trace(ps, sd, 1e9, true, h2, t3, 0.02, w, u, tex)) L += T * (h.col * kd * nl + (h.gl ? Fs * 0.5 * min((gp + 1) / 6.283, 80.0) * pow(max(0.0, dot(rd, sd)), gp) : float3(0))) * u.sunCol.rgb * t3; } }
         { int3 bc = clamp(int3(floor(po)) >> 4, int3(0), u.bd.xyz - 1); LI li = lidx[(bc.y * u.bd.z + bc.z) * u.bd.x + bc.x];
           if (li.n > 0 && u.misc.x > 0) { Em e = em[llist[li.start + min(uint(rnd(seed) * float(li.n)), li.n - 1)]]; float3 ld = e.pos.xyz + (float3(rnd(seed), rnd(seed), rnd(seed)) - 0.5) * 0.5 - po; float dl = length(ld); ld /= max(dl, 1e-4); float nl = dot(n, ld);
-              if (nl > 0 && dl > 0.05) { Hit h2; float3 t3 = float3(1); if (!(dl > 0.95 && trace(po, ld, dl - 0.9, true, h2, t3, 0.02, w, u, tex))) { float db = dl * s; L += T * h.col * e.col.rgb * u.misc.x * nl * t3 * (float(li.n) * li.w) * 9.0 / (db * db + 1.5); } } } }
-        T *= h.col; if (b >= 2) { float q = min(0.95, max(T.r, max(T.g, T.b))); if (rnd(seed) >= q) break; T /= q; } if (h.thin && rnd(seed) < 0.4) { n = -n; po = P + n * 2e-3; } d = cosDir(n, seed); o = po; spec = false;
+              if (nl > 0 && dl > 0.05) { Hit h2; float3 t3 = float3(1); if (!(dl > 0.95 && trace(po, ld, dl - 0.9, true, h2, t3, 0.02, w, u, tex))) { float db = dl * s; L += T * h.col * kd * e.col.rgb * u.misc.x * nl * t3 * (float(li.n) * li.w) * 9.0 / (db * db + 1.5); } } } }
+        if (h.gl && rnd(seed) < pr) { T *= Fs / pr; float q1 = rnd(seed), q2 = rnd(seed), q3 = rnd(seed); d = normalize(rd + (float3(q1, q2, q3) * 2 - 1) * rough * 1.3); if (dot(d, n) < 0.02) d = normalize(d + n * (0.04 - dot(d, n))); o = po; spec = true; disc = false; continue; }
+        T *= h.col * kd / (1 - pr); if (b >= 2) { float q = min(0.95, max(T.r, max(T.g, T.b))); if (rnd(seed) >= q) break; T /= q; } if (h.thin && rnd(seed) < 0.4) { n = -n; po = P + n * 2e-3; } d = cosDir(n, seed); o = po; spec = false;
     }
     float4 a = acc.read(g); if (!miss) { L = min(L, float3(24.0)); float k = u.misc2.x * (1 - exp(-dist0 / 9000.0)); float3 hd = d0; hd.y = max(hd.y, 0.03); float ex = exp2(u.misc.w) * 0.60; if (k > 0.002) L = itm(mix(tm(L, ex), mix(skyColor(normalize(hd), u, false), u.hor.rgb, 0.25) * float3(0.90, 0.94, 1.0), k), ex); a += float4(L, 1); } outp.write(a, g);
 }

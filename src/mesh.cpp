@@ -40,7 +40,7 @@ void buildL0(WorldInfo& w, ChunkCache& cc, int tx, int tz, MeshL0& out) {
     const bool lamps = !emit.empty(); const u16* st = k.st.data(); auto occ = [&](u32 i) { return gFlags[st[i]] & BF_OCC; };
     static const int DI[6] = {-A, A, -W, W, -1, 1}; int cubes = (H + 63) / 64; out.ymin = INT_MAX; out.ymax = INT_MIN;
     auto tintAt = [&](u32 i, u8 t) { int g = i / A, c = i % A; return tintRGB(t, k.bio[((size_t)((g - 1) / 4) * 24 + (c / W) / 4) * 24 + (c % W) / 4]); };
-    auto matOf = [&](u16 s, int d, u32 i) -> u16 { const CubeFace& f = gBlocks[s].face[d]; if (f.mat) return f.mat; u32 a = f.tint ? tintAt(i, f.tint) : 0xffffff, b = f.otint ? tintAt(i, f.otint) : 0xffffff; return internMaterial(f.tex, f.overlay, a, b, (f.rnd ? MF_ROT : 0) | f.xf << MF_XF_SHIFT); };
+    auto matOf = [&](u16 s, int d, u32 i) -> u16 { const CubeFace& f = gBlocks[s].face[d]; if (f.mat) return f.mat; u32 a = f.tint ? tintAt(i, f.tint) : 0xffffff, b = f.otint ? tintAt(i, f.otint) : 0xffffff; return internMaterial(f.tex, f.overlay, a, b, (f.rnd ? MF_ROT : 0) | f.xf << MF_XF_SHIFT | (u32)gBlocks[s].gloss << MF_GLOSS_SHIFT); };
     // AO용 접선 방향
     int cornerOff[6][4][2]; for (int d = 0; d < 6; d++) for (int c = 0; c < 4; c++) { int s[3]; for (int a = 0; a < 3; a++) s[a] = CORNER[d][c][a] * 2 - 1; int o[3] = {s[0], s[1] * A, s[2] * W}; int ax = d < 2 ? 1 : d < 4 ? 2 : 0; cornerOff[d][c][0] = o[(ax + 1) % 3]; cornerOff[d][c][1] = o[(ax + 2) % 3]; }
     const u16 wt = waterTexture(), lt = lavaTexture();

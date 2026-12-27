@@ -63,6 +63,12 @@ float3 water(float3 base, inout float a, float3 rel, float sh_) {
     float2 g = amp * (float2(0.8, 0.6) * cos(dot(p, float2(0.8, 0.6)) * 0.9 + t * 1.3) + float2(-0.5, 0.86) * cos(dot(p, float2(-0.5, 0.86)) * 1.7 + t * 1.9) + float2(0.96, -0.28) * cos(dot(p, float2(0.96, -0.28)) * 3.1 + t * 2.7) * 0.7);
     float3 n = normalize(float3(-g.x, 1, -g.y)); float cosv = max(0.02, dot(-v, n)); float f = 0.02 + 0.98 * pow(1 - cosv, 5.0); float3 r = reflect(v, n); r.y = abs(r.y); float spec = sunCol.g * 1.6 * pow(max(0.0, dot(r, sun)), lerp(420.0, 90.0, saturate(d / 3000.0)));
     float3 c = lerp(base, skyColor(r, false), min(f, 0.75)) + sunCol.rgb / max(0.01, sunCol.r) * spec * sh_ * 1.1; a = max(a, min(1.0, f + spec)); return c; }
+// 윤나는 블록: 하늘 반사와 햇빛 반짝임. g의 아래 3비트는 거칠기 단계, 8은 금속
+float3 gloss(float3 o, float3 c, uint g, float3 rel, float3 n, float sh_, float sky) {
+    float3 v = normalize(rel); float cv = max(0.0, dot(-v, n)), r = float(g & 7), rough = 0.012 + 0.012 * r * r, fr = pow(1 - cv, 5.0) * max(0.15, 1 - 5 * rough), p = 2 / (rough * rough), occ = saturate(sky / 15.0); occ *= occ; bool metal = (g & 8) != 0;
+    float fd = 0.045 + 0.955 * fr; float3 F = metal ? (c + (1 - c) * fr) * 0.7 : float3(fd, fd, fd), rd = reflect(v, n), e = rd; e.y = abs(e.y); float3 env = skyColor(normalize(e), false); occ *= smoothstep(-0.25, 0.15, rd.y);  // 아래를 비추는 면은 하늘 대신 제 색
+    o = o * (1 - (metal ? 0.45 : F.x) * occ) + F * env * occ;
+    return o + F * 0.4 * sunCol.rgb * sh_ * step(0.0, dot(n, sun)) * min((p + 1) / 6.283, 40.0) * pow(max(0.0, dot(rd, sun)), p); }
 float hazeOf(float3 rel) { return haze * (1 - exp(-length(rel) / 9000.0)); }
 float farOf(float3 rel) { return smoothstep(0.35, 0.95, length(rel) / l0dist); }
 float4 mistAt(float3 rel) {
@@ -114,7 +120,7 @@ float3 shadeCube(CV i, float3 c, inout float a) {
     uint f = mats[i.md & 0xffff].flags; uint dir = i.md >> 16; if (f & 128) return c * (1 + 0.35 * ambCol.w);
 #if FX
     float3 rel = i.local + i.org, n = NORM[dir]; float sh_ = shadowAt(rel, n, i.lf.w); float3 o = lit(c, i.lf.x, i.lamp, n, sh_ * lerp(0.75, 1.0, saturate(i.lf.z)));
-    if ((f & 8) && (f >> 16 & 255) == 32 && dir == 1) o = water(o, a, rel, sh_); else if (f & 8) o = max(o, (f >> 16 & 255) == 20 ? c : o); return o;
+    if ((f & 8) && (f >> 16 & 255) == 32 && dir == 1) o = water(o, a, rel, sh_); else if (f & 8) o = max(o, (f >> 16 & 255) == 20 ? c : o); if (f >> 12 & 15) o = gloss(o, c, f >> 12 & 15, rel, n, sh_, i.lf.w); return o;
 #else
     return flatLit(c, i.lf.x, i.lamp);
 #endif
@@ -153,7 +159,7 @@ MV modelVS(VIn i) {
         float h = lp.y - float(p.y); float2 ww = float2(w.xz); lp.xz += h * 0.05 * float2(sin(time * 1.6 + ww.x * 0.7 + ww.y * 0.3), cos(time * 1.3 + ww.y * 0.6));
 #endif
     }
-    MV o; o.ds = uint2(fl & 7, fl >> 4 & 1); float3 rel = lp + i.org.xyz; o.pos = mul(vp, float4(rel, 1)); o.far_ = farOf(rel); o.uv = float2(u16at(mb + 24 + c * 4), u16at(mb + 26 + c * 4)) / 4096.0; o.tex = u16at(mb + 40);
+    MV o; o.ds = uint2(fl & 7, (fl >> 4 & 1) | (fl >> 12 & 15) << 1); float3 rel = lp + i.org.xyz; o.pos = mul(vp, float4(rel, 1)); o.far_ = farOf(rel); o.uv = float2(u16at(mb + 24 + c * 4), u16at(mb + 26 + c * 4)) / 4096.0; o.tex = u16at(mb + 40);
 #if FX
     float sf = 0.62 + 0.38 * SHADE[min(fl & 7, 6u)];
 #else
@@ -164,9 +170,9 @@ MV modelVS(VIn i) {
 float3 shadeModel(MV i, float3 c, out float3 rel) {
     float3 k = c * i.col.rgb; rel = float3(0, 0, 1);
 #if FX
-    rel = relOf(i.pos); if (i.ds.y) return k * (1 + 0.35 * ambCol.w); float3 n = NORM[min(i.ds.x, 6u)]; return lit(k, i.li.x, i.li.y, n, shadowAt(rel, n, 14));
+    rel = relOf(i.pos); if (i.ds.y & 1) return k * (1 + 0.35 * ambCol.w); float3 n = NORM[min(i.ds.x, 6u)]; float sh_ = shadowAt(rel, n, 14); float3 o = lit(k, i.li.x, i.li.y, n, sh_); if (i.ds.y >> 1) o = gloss(o, k, i.ds.y >> 1, rel, n, sh_, 14); return o;
 #else
-    if (i.ds.y) return k * (1 + 0.35 * ambCol.w); return flatLit(k, i.li.x, i.li.y);
+    if (i.ds.y & 1) return k * (1 + 0.35 * ambCol.w); return flatLit(k, i.li.x, i.li.y);
 #endif
 }
 float4 modelFS(MV i) : SV_Target { float4 c = atlas.Sample(sClamp, float3(i.uv, i.tex)); if (c.a < 0.5) discard; float3 rel; float3 o = shadeModel(i, c.rgb, rel); return fin(o, i.col.a, 1, rel); }

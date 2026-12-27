@@ -39,7 +39,7 @@ struct BlockInfo {
     u16 group = 0;
     u32 modelStart = 0, modelCount = 0;
     CubeFace face[6];
-    LodColor top, side; bool pane = false; u64 cover[6][4] = {};  // 경계면의 불투명 영역
+    LodColor top, side; bool pane = false; u8 gloss = 0;  /* 광택: 아래 3비트 거칠기 단계, 8 = 금속 */ u64 cover[6][4] = {};  // 경계면의 불투명 영역
 };
 extern BlockInfo* gBlocks;   // [65536]
 extern u8 gFlags[65536];     // BF_*
@@ -57,7 +57,7 @@ void lodColor(const LodColor& c, u8 biome, float out[3]);
 u32 linToRGB(float r, float g, float b);
 extern float gSrgbToLin[256];
 
-enum : u32 { MF_ROT = 1, MF_FLUIDTOP = 2, MF_ANIM = 4, MF_XF_SHIFT = 4, MF_H_SHIFT = 8, MF_FRAMES_SHIFT = 16, MF_FLUID = 8, MF_EMIT = 128, MF_EMIT_SHIFT = 24 };
+enum : u32 { MF_ROT = 1, MF_FLUIDTOP = 2, MF_ANIM = 4, MF_XF_SHIFT = 4, MF_H_SHIFT = 8, MF_FRAMES_SHIFT = 16, MF_FLUID = 8, MF_EMIT = 128, MF_EMIT_SHIFT = 24, MF_GLOSS_SHIFT = 12 };
 struct GpuMaterial { u16 tex, overlay; u32 tint, otint, flags; };
 struct GpuModelQuad { int16_t pos[4][3]; u16 uv[4][2]; u16 tex, flags; u32 pad; };  // 48B, pos 1/1024블록, uv 1/4096
 static_assert(sizeof(GpuModelQuad) == 48);
